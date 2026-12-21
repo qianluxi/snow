@@ -224,6 +224,18 @@ export function rockVariantIndex(rock: { variant?: number; tone: number }): numb
   return Math.min(2, Math.floor(tone * 3));
 }
 
+/**
+ * 纯函数：岩石顶部积雪覆盖率（0.25–1，专家意见 #3：积雪覆盖岩石与裸露岩石并存）。
+ * tone 越高雪覆盖越厚，不同岩石变体基准覆盖率不同；非有限 tone 按 0.5 处理。
+ */
+export function rockSnowCoverage(rock: { variant?: number; tone: number }): number {
+  const tone = clamp(Number.isFinite(rock.tone) ? rock.tone : 0.5, 0, 1);
+  const variant = rockVariantIndex(rock);
+  const base = 0.35 + tone * 0.65;
+  const factor = variant === 1 ? 1 : variant === 2 ? 0.8 : 0.9;
+  return clamp(base * factor, 0.25, 1);
+}
+
 /** 近景树判定距离（米，距雪道边缘）；超过该距离使用低细节轮廓（专家意见 #3）。 */
 export const NEAR_TREE_DISTANCE = 14;
 
@@ -2231,12 +2243,14 @@ export class Renderer {
         mesh.setColorAt(index, color);
 
         if (caps) {
-          dummy.position.set(rock.x, rockGeo.centerY + rockGeo.halfHeight * (0.5 + capScale * 0.16), rock.z);
+          const coverage = rockSnowCoverage(rock);
+          const effectiveCap = capScale * coverage;
+          dummy.position.set(rock.x, rockGeo.centerY + rockGeo.halfHeight * (0.5 + effectiveCap * 0.16), rock.z);
           dummy.rotation.set(0, rock.rot + rock.tone, 0);
           dummy.scale.set(
-            rock.radius * ROCK_RADIUS_X_FACTOR * capScale,
-            rockGeo.halfHeight * 0.34,
-            rock.radius * ROCK_RADIUS_Z_FACTOR * capScale,
+            rock.radius * ROCK_RADIUS_X_FACTOR * effectiveCap,
+            rockGeo.halfHeight * (0.2 + 0.18 * coverage),
+            rock.radius * ROCK_RADIUS_Z_FACTOR * effectiveCap,
           );
           dummy.updateMatrix();
           caps.setMatrixAt(capIndex, dummy.matrix);

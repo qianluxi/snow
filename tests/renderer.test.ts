@@ -18,6 +18,7 @@ import {
   resolveWeatherTokens,
   ridgeHeightAt,
   ridgeMistSpecs,
+  rockSnowCoverage,
   rockVariantIndex,
   sceneryExtraSpecs,
   snowStreakAngle,
@@ -416,6 +417,21 @@ test("树木远近 LOD：近景保留分层与更大轮廓，中远景合并单�
   const nearEdge = world.trees.filter((tree) => treeCorridorDistance(tree) <= NEAR_TREE_DISTANCE);
   assert.ok(nearEdge.length > 10, "世界应含足够近景树");
   assert.ok(nearEdge.every((tree) => tree.scale >= 1.15 - 1e-9), "近景雪道边缘树应有更大轮廓");
+});
+
+test("岩石积雪覆盖率：随 tone/变体变化且积雪岩与裸露岩并存", () => {
+  for (let i = 0; i < 30; i++) {
+    const tone = i / 30;
+    const coverage = rockSnowCoverage({ variant: i % 3, tone });
+    assert.ok(Number.isFinite(coverage) && coverage >= 0.25 && coverage <= 1);
+  }
+  assert.ok(rockSnowCoverage({ variant: 0, tone: 0.9 }) > rockSnowCoverage({ variant: 0, tone: 0.05 }), "高 tone 岩石雪覆盖更厚");
+  const bad = rockSnowCoverage({ variant: 5, tone: Number.NaN });
+  assert.ok(Number.isFinite(bad) && bad >= 0.25 && bad <= 1, "非有限输入应安全回落");
+  const world = generateWorld(20261219);
+  const covers = world.rocks.map((rock) => rockSnowCoverage(rock));
+  assert.ok(Math.max(...covers) - Math.min(...covers) > 0.25, "世界岩石应同时包含厚雪覆盖与较裸露个体");
+  assert.ok(covers.some((c) => c >= 0.8) && covers.some((c) => c <= 0.6));
 });
 
 test("确定性滑行回放轨迹：连续换刃转弯、单调前进、滑痕可累积", () => {
