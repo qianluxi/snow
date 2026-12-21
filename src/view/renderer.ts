@@ -712,6 +712,17 @@ function tileValueNoise(size: number, period: number, rng: () => number): Float3
   return out;
 }
 
+/** 纯函数：压雪机平行条纹高度（沿 x 方向周期变化，沿 y 不变）。 */
+export function terrainGroomedHeight(x: number, y: number, size: number): number {
+  void y;
+  return 0.03 * Math.sin((x / size) * Math.PI * 2 * 40);
+}
+
+/** 纯函数：斜向风吹雪脊高度（相沿 2:-1 方向拉长，法线贴图产生不同方向高光）。 */
+export function terrainSastrugiHeight(x: number, y: number, size: number): number {
+  return 0.016 * Math.sin(((x * 0.45 + y * 0.9) / size) * Math.PI * 2 * 12);
+}
+
 /** 纯函数：固定种子 4 层 fbm + 细颗粒高度场，范围约 [0,1]。 */
 export function createTerrainHeightField(size: number, seed: number): Float32Array {
   const rng = mulberry32(seed);
@@ -728,12 +739,13 @@ export function createTerrainHeightField(size: number, seed: number): Float32Arr
     for (let i = 0; i < field.length; i++) field[i] += noise[i] * amp;
     total += amp;
   }
-  // 压雪机方向性条纹：沿 x 方向等距平行雪脊（可平铺），叠加在 fbm 微起伏上。
+  // 压雪机方向性条纹 + 斜向风吹雪脊：叠加在 fbm 微起伏上，供法线/粗糙度贴图产生不同方向高光。
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const i = y * size + x;
-      const corduroy = 0.03 * Math.sin((x / size) * Math.PI * 2 * 40);
-      field[i] = field[i] / total + corduroy + (rng() - 0.5) * 0.08;
+      const corduroy = terrainGroomedHeight(x, y, size);
+      const sastrugi = terrainSastrugiHeight(x, y, size);
+      field[i] = field[i] / total + corduroy + sastrugi + (rng() - 0.5) * 0.08;
     }
   }
   return field;

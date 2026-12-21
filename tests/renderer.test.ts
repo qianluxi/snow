@@ -28,8 +28,10 @@ import {
   sprayTailOffset,
   sprayTailSide,
   terrainColorFactors,
+  terrainGroomedHeight,
   terrainNormalBytes,
   terrainRoughnessBytes,
+  terrainSastrugiHeight,
   trailWidthForEdge,
   treeCorridorDistance,
   treeLodSpecs,
@@ -174,6 +176,19 @@ test("雪面 FBM 与风吹雪脊：确定、范围合法、非退化且有方向
   const f = terrainColorFactors(10, 100, 0, 1, 0);
   assert.ok(Number.isFinite(f.sastrugi) && f.sastrugi >= 0 && f.sastrugi <= 1);
   assert.ok(Math.abs(f.sastrugi - terrainColorFactors(10, 100, 0, 1, 0).sastrugi) < 1e-12);
+});
+
+test("雪面法线纹理源：压雪条纹沿 x 变化、风吹雪脊沿斜向拉长", () => {
+  const size = 64;
+  assert.notEqual(terrainGroomedHeight(1, 10, size), terrainGroomedHeight(2, 10, size));
+  assert.equal(terrainGroomedHeight(1, 10, size), terrainGroomedHeight(1, 37, size), "压雪条纹沿 y 方向不变");
+  assert.ok(Math.abs(terrainSastrugiHeight(10, 10, size)) <= 0.016 + 1e-12);
+  // 沿 (+2, -1) 方向移动时相位 x*0.45+y*0.9 不变，脊线应沿该斜向拉长。
+  assert.ok(
+    Math.abs(terrainSastrugiHeight(10 + 2, 10 - 1, size) - terrainSastrugiHeight(10, 10, size)) < 1e-9,
+    "风吹雪脊应沿 (2,-1) 斜向拉长",
+  );
+  assert.ok(Math.abs(terrainSastrugiHeight(11, 10, size) - terrainSastrugiHeight(10, 10, size)) > 1e-6);
 });
 
 test("程序化雪面贴图：高度场确定、法线/粗糙度字节范围合法", () => {
