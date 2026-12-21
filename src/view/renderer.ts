@@ -176,6 +176,25 @@ export function ridgeAerialPerspective(layerIndex: number): RidgeAerialPerspecti
   };
 }
 
+export interface RidgeParallaxFactor {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * 纯函数：三层山体各自相对相机的位置视差系数（专家意见 #1：相机下降时的视差设计）。
+ * 越远的山层系数越接近 1（更随相机保持远距离），越近的山层位移越明显。
+ */
+export function ridgeParallaxFactor(layerIndex: number): RidgeParallaxFactor {
+  const order = clamp(Number.isFinite(layerIndex) ? layerIndex : 0, 0, 2);
+  return {
+    x: 0.35 + order * 0.1,
+    y: 0.14 + order * 0.05,
+    z: 0.72 + order * 0.1,
+  };
+}
+
 export interface RidgeProfileSpec {
   minHeight: number;
   maxHeight: number;
@@ -3058,7 +3077,10 @@ export class Renderer {
     const backdropX = cam.x * BACKDROP_PARALLAX_X;
     const backdropY = cam.y * BACKDROP_PARALLAX_Y;
     const backdropZ = cam.z * BACKDROP_PARALLAX_Z;
-    for (const ridge of this.ridgeMeshes) ridge.position.set(backdropX, backdropY, backdropZ);
+    for (let i = 0; i < this.ridgeMeshes.length; i++) {
+      const factor = ridgeParallaxFactor(i);
+      this.ridgeMeshes[i].position.set(cam.x * factor.x, cam.y * factor.y, cam.z * factor.z);
+    }
     this.horizonGlow.position.set(backdropX, backdropY, backdropZ);
     this.cloudLayer.position.set(backdropX, backdropY, backdropZ);
     this.ridgeMistLayer.position.set(backdropX, backdropY, backdropZ);

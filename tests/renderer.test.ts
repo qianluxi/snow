@@ -20,6 +20,7 @@ import {
   ridgeAerialPerspective,
   ridgeHeightAt,
   ridgeMistSpecs,
+  ridgeParallaxFactor,
   rockSnowCoverage,
   rockVariantIndex,
   sceneryExtraSpecs,
@@ -370,6 +371,21 @@ test("山体空气透视：越远雾化越强、峰顶/背光对比越低且夹�
   assert.deepEqual(ridgeAerialPerspective(99), far, "超界按最远层夹取");
   assert.deepEqual(ridgeAerialPerspective(-5), near);
   assert.deepEqual(ridgeAerialPerspective(Number.NaN), near);
+});
+
+test("山体分层视差：越远层越随相机保持远距，输入夹取安全", () => {
+  const near = ridgeParallaxFactor(0);
+  const mid = ridgeParallaxFactor(1);
+  const far = ridgeParallaxFactor(2);
+  assert.ok(far.x > mid.x && mid.x > near.x);
+  assert.ok(far.y > mid.y && mid.y > near.y);
+  assert.ok(far.z > mid.z && mid.z > near.z);
+  for (const f of [near, mid, far]) {
+    assert.ok(f.x > 0 && f.x < 1 && f.y > 0 && f.y < 1 && f.z > 0 && f.z < 1);
+  }
+  assert.deepEqual(ridgeParallaxFactor(9), far);
+  assert.deepEqual(ridgeParallaxFactor(-3), near);
+  assert.deepEqual(ridgeParallaxFactor(Number.NaN), near);
 });
 
 test("远景山体剖面：多峰确定性、峰谷差明显且随峰数/层高变化", () => {
