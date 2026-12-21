@@ -120,7 +120,9 @@ export function generateWorld(seed: number): World {
       const hw = corridorHalfWidth(z);
       x = side * (hw + 2.8 + rng() * 44);
     }
-    const scale = 0.8 + rng() * 1.15;
+    // 近景（距雪道 ≤14 m）树保持更大轮廓（1.15–2.05 倍），中远景树 0.8–1.95 倍；碰撞几何与渲染共用同一 scale。
+    const nearCorridor = Math.abs(x) - corridorHalfWidth(z) <= 14;
+    const scale = nearCorridor ? 1.15 + rng() * 0.9 : 0.8 + rng() * 1.15;
     const tone = rng();
     const variant = Math.floor(rng() * 5);
     if (nearEdge && ramps.some((r) => Math.hypot(r.x - x, r.z - z) < r.radius + 10)) continue;

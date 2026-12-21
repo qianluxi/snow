@@ -199,6 +199,52 @@ export function rockVariantIndex(rock: { variant?: number; tone: number }): numb
   return Math.min(2, Math.floor(tone * 3));
 }
 
+/** 近景树判定距离（米，距雪道边缘）；超过该距离使用低细节轮廓（专家意见 #3）。 */
+export const NEAR_TREE_DISTANCE = 14;
+
+/** 纯函数：树到雪道边缘的距离（米）；雪道内为负值。 */
+export function treeCorridorDistance(tree: { x: number; z: number }): number {
+  const x = Number.isFinite(tree.x) ? tree.x : 0;
+  const z = Number.isFinite(tree.z) ? tree.z : 0;
+  return Math.abs(x) - corridorHalfWidth(z);
+}
+
+export interface TreeLod {
+  specs: readonly TreeTierSpec[];
+  detailed: boolean;
+}
+
+/**
+ * 纯函数：树木远近 LOD（专家意见 #3）。
+ * 近景且开启 sceneryDetail 时保留全部分层树冠；中远景或低画质合并为单层轮廓，
+ * 共用原树冠底/顶/最大半径包络，保证碰撞包络与远景高度一致。
+ */
+export function treeLodSpecs(
+  tiers: readonly TreeTierSpec[],
+  distanceFromCorridor: number,
+  sceneryDetail: boolean,
+): TreeLod {
+  if (tiers.length === 0) return { specs: [], detailed: false };
+  const distance = Number.isFinite(distanceFromCorridor) ? distanceFromCorridor : NEAR_TREE_DISTANCE + 1;
+  if (sceneryDetail && distance <= NEAR_TREE_DISTANCE) {
+    return { specs: tiers, detailed: true };
+  }
+  let base = Number.POSITIVE_INFINITY;
+  let top = Number.NEGATIVE_INFINITY;
+  let radius = 0;
+  let snow = 0;
+  for (const tier of tiers) {
+    base = Math.min(base, tier.base);
+    top = Math.max(top, tier.base + tier.height);
+    radius = Math.max(radius, tier.radius);
+    snow += tier.snow;
+  }
+  return {
+    specs: [{ radius, height: Math.max(0.1, top - base), base, snow: snow / tiers.length }],
+    detailed: false,
+  };
+}
+
 interface DisjointTimerQueryExt {
   TIME_ELAPSED_EXT: number;
   QUERY_RESULT_AVAILABLE: number;
@@ -1910,8 +1956,24 @@ export class Renderer {
     const color = new THREE.Color();
     const tierColor = new THREE.Color();
 
-    const buckets: Tree[][] = TREE_VARIANTS.map(() => []);
-    for (const tree of world.trees) buckets[treeVariantIndex(tree)].push(tree);
+    interface TreeBucket {
+      specs: readonly TreeTierSpec[];
+      detailed: boolean;
+      trees: Tree[];
+    }
+    const bucketMap = new Map<string, TreeBucket>();
+    for (const tree of world.trees) {
+      const variant = treeVariantIndex(tree);
+      const lod = treeLodSpecs(TREE_VARIANTS[variant], treeCorridorDistance(tree), this.profile.sceneryDetail);
+      if (lod.specs.length === 0) continue;
+      const key = `${variant}:${lod.detailed ? "near" : "far"}`;
+      let bucket = bucketMap.get(key);
+      if (!bucket) {
+        bucket = { specs: lod.specs, detailed: lod.detailed, trees: [] };
+        bucketMap.set(key, bucket);
+      }
+      bucket.trees.push(tree);
+    }
 
     let trunkIndex = 0;
     for (const tree of world.trees) {
@@ -1929,11 +1991,11 @@ export class Renderer {
     trunks.receiveShadow = this.profile.shadows;
     this.scene.add(trunks);
 
-    buckets.forEach((trees, variantIndex) => {
+    bucketMap.forEach((bucket) => {
+      const trees = bucket.trees;
+      const specs = bucket.specs;
       if (trees.length === 0) return;
-      const specs = TREE_VARIANTS[variantIndex];
-      const tiers = this.profile.sceneryDetail ? specs : specs.slice(0, 1);
-      for (const tier of tiers) {
+      for (const tier of specs) {
         const geo = new THREE.ConeGeometry(tier.radius, tier.height, 6);
         const mesh = new THREE.InstancedMesh(geo, canopyMat, trees.length);
         trees.forEach((tree, index) => {

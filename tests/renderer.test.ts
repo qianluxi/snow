@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  NEAR_TREE_DISTANCE,
   TREE_VARIANTS,
   cameraDipForAirTime,
   cameraRollTarget,
@@ -26,6 +27,8 @@ import {
   terrainNormalBytes,
   terrainRoughnessBytes,
   trailWidthForEdge,
+  treeCorridorDistance,
+  treeLodSpecs,
   treeVariantIndex,
 } from "../src/view/renderer.ts";
 import { ENV_LIGHT_TOKENS, LOW_LIGHT_TOKENS, SKY_PRESETS, STYLE, isWeatherPreset } from "../src/style.ts";
@@ -309,6 +312,34 @@ test("树木/岩石变体：5 种松树轮廓均在共享碰撞包络内，群�
     const top = Math.max(...TREE_VARIANTS[variant].map((tier) => tier.base + tier.height));
     assert.ok(top <= 4.4 + 1e-9, "世界树木变体不应超出碰撞树冠高度");
   }
+});
+
+test("树木远近 LOD：近景保留分层与更大轮廓，中远景合并单层且包络一致", () => {
+  for (const tiers of TREE_VARIANTS) {
+    const near = treeLodSpecs(tiers, 4, true);
+    assert.equal(near.detailed, true);
+    assert.equal(near.specs.length, tiers.length, "近景应保留全部分层树冠");
+    const far = treeLodSpecs(tiers, NEAR_TREE_DISTANCE + 0.01, true);
+    const low = treeLodSpecs(tiers, 0, false);
+    for (const lod of [far, low]) {
+      assert.equal(lod.detailed, false);
+      assert.equal(lod.specs.length, 1, "中远景/低画质应合并为单层轮廓");
+      const base = Math.min(...tiers.map((t) => t.base));
+      const top = Math.max(...tiers.map((t) => t.base + t.height));
+      const radius = Math.max(...tiers.map((t) => t.radius));
+      assert.ok(Math.abs(lod.specs[0].base - base) < 1e-12);
+      assert.ok(Math.abs(lod.specs[0].base + lod.specs[0].height - top) < 1e-12, "合并轮廓应保持树冠顶高");
+      assert.ok(Math.abs(lod.specs[0].radius - radius) < 1e-12, "合并轮廓应保持最大树冠半径");
+    }
+    const bad = treeLodSpecs(tiers, Number.NaN, true);
+    assert.equal(bad.detailed, false, "非有限距离按远景处理");
+  }
+  assert.ok(treeCorridorDistance({ x: 0, z: 0 }) < 0, "雪道内树距离为负");
+  assert.ok(treeCorridorDistance({ x: 1000, z: 0 }) > NEAR_TREE_DISTANCE, "远树距离应超过近景阈值");
+  const world = generateWorld(20261219);
+  const nearEdge = world.trees.filter((tree) => treeCorridorDistance(tree) <= NEAR_TREE_DISTANCE);
+  assert.ok(nearEdge.length > 10, "世界应含足够近景树");
+  assert.ok(nearEdge.every((tree) => tree.scale >= 1.15 - 1e-9), "近景雪道边缘树应有更大轮廓");
 });
 
 test("确定性滑行回放轨迹：连续换刃转弯、单调前进、滑痕可累积", () => {
