@@ -467,6 +467,23 @@ export function cloudPuffSpecs(seed = 0x5c10d): CloudPuffSpec[] {
   return puffs;
 }
 
+/** 纯函数：贴山脊顶部的 8 条低多边形薄雾带（专家意见 #1：山顶薄雾；确定性、扁长半透明）。 */
+export function ridgeMistSpecs(seed = 0x6d157): CloudPuffSpec[] {
+  const rng = mulberry32(seed);
+  const puffs: CloudPuffSpec[] = [];
+  for (let i = 0; i < 8; i++) {
+    puffs.push({
+      x: -820 + (1640 / 7) * i + (rng() - 0.5) * 140,
+      y: 82 + rng() * 58,
+      z: 620 + rng() * 70,
+      sx: 80 + rng() * 70,
+      sy: 5 + rng() * 5,
+      sz: 22 + rng() * 16,
+    });
+  }
+  return puffs;
+}
+
 export interface ReplayPose {
   t: number;
   x: number;
@@ -916,6 +933,8 @@ export class Renderer {
   private readonly horizonGlow: THREE.Mesh;
   private readonly cloudLayer: THREE.Group;
   private cloudMaterial!: THREE.MeshBasicMaterial;
+  private readonly ridgeMistLayer: THREE.Group;
+  private ridgeMistMaterial!: THREE.MeshBasicMaterial;
   private readonly blobShadow: THREE.Mesh;
   private readonly tmpNormal = new THREE.Vector3();
   private composer: EffectComposer | null = null;
@@ -1109,6 +1128,8 @@ export class Renderer {
     this.scene.add(this.horizonGlow);
     this.cloudLayer = this.buildCloudLayer();
     this.scene.add(this.cloudLayer);
+    this.ridgeMistLayer = this.buildRidgeMistLayer();
+    this.scene.add(this.ridgeMistLayer);
 
     this.scene.add(this.buildTerrain());
     this.scene.add(this.buildTerrainSkirts());
@@ -1445,6 +1466,12 @@ export class Renderer {
       const density = clamp(1 - (tokens.fogFar - 100) / 300, 0, 1);
       this.cloudMaterial.opacity = 0.22 + density * 0.24;
     }
+    if (this.ridgeMistMaterial) {
+      const mistColor = new THREE.Color(tokens.fogColor).lerp(new THREE.Color(tokens.sunColor), 0.22);
+      this.ridgeMistMaterial.color.copy(mistColor);
+      const density = clamp(1 - (tokens.fogFar - 100) / 300, 0, 1);
+      this.ridgeMistMaterial.opacity = 0.11 + density * 0.22;
+    }
     this.snowMaterial.uniforms.uOpacity.value = tokens.snowOpacity;
     this.snowMaterial.uniforms.uSize.value = this.profile.snowSize * tokens.snowSizeScale;
   }
@@ -1648,6 +1675,31 @@ export class Renderer {
       mesh.position.set(puff.x, puff.y, puff.z);
       mesh.scale.set(puff.sx, puff.sy, puff.sz);
       mesh.renderOrder = -924;
+      mesh.frustumCulled = false;
+      group.add(mesh);
+    }
+    return group;
+  }
+
+  /** 山脊顶部薄雾带（专家意见 #1）：扁长低多边形雾团，随天气调色，被近景地形遮挡。 */
+  private buildRidgeMistLayer(): THREE.Group {
+    const group = new THREE.Group();
+    group.name = "ridge-mist";
+    group.frustumCulled = false;
+    const geo = new THREE.IcosahedronGeometry(1, 1);
+    this.ridgeMistMaterial = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(STYLE.ridgeSnowCrest),
+      transparent: true,
+      opacity: 0.16,
+      depthTest: true,
+      depthWrite: false,
+      fog: false,
+    });
+    for (const puff of ridgeMistSpecs()) {
+      const mesh = new THREE.Mesh(geo, this.ridgeMistMaterial);
+      mesh.position.set(puff.x, puff.y, puff.z);
+      mesh.scale.set(puff.sx, puff.sy, puff.sz);
+      mesh.renderOrder = -923;
       mesh.frustumCulled = false;
       group.add(mesh);
     }
@@ -2812,6 +2864,7 @@ export class Renderer {
     for (const ridge of this.ridgeMeshes) ridge.position.set(backdropX, backdropY, backdropZ);
     this.horizonGlow.position.set(backdropX, backdropY, backdropZ);
     this.cloudLayer.position.set(backdropX, backdropY, backdropZ);
+    this.ridgeMistLayer.position.set(backdropX, backdropY, backdropZ);
   }
 
   private draw(): void {

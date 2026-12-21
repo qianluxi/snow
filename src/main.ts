@@ -122,7 +122,7 @@ function startRun(): void {
   phase = "playing";
   loop.setPaused(false);
   hud.hideOverlay();
-  hud.showStart();
+  hud.showStart({ seed, save, legacy });
   renderer.resetEffects();
   renderer.snapCamera(state);
 }
@@ -256,6 +256,6 @@ function frame(now: number): void {
 }
 
 hud.update(state, { seed, save, legacy });
-hud.showStart();
+hud.showStart({ seed, save, legacy });
 renderer.render(renderState, 0.016, 0);
 requestAnimationFrame(frame);

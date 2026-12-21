@@ -39,6 +39,14 @@ export function meterVisual(value: number): MeterVisual {
   };
 }
 
+/** 纯函数：开局界面成绩摘要（专家意见 #7：开始界面展示最好成绩）。 */
+export function formatStartSummary(info: HudInfo): string {
+  const time = info.save.bestTime;
+  const bestTime = time !== null && Number.isFinite(time) ? formatTime(time) : "--:--.-";
+  const score = Number.isFinite(info.save.bestScore) ? Math.max(0, Math.round(info.save.bestScore)) : 0;
+  return `历史最佳 ${bestTime} · 最高腾空分 ${score}`;
+}
+
 function requireElement<T extends HTMLElement>(root: ParentNode, selector: string): T {
   const el = root.querySelector<T>(selector);
   if (!el) throw new Error(`HUD element not found: ${selector}`);
@@ -64,6 +72,7 @@ export class Hud {
   private readonly overlayEl: HTMLElement;
   private readonly dialogEl: HTMLElement;
   private readonly startEl: HTMLElement;
+  private readonly startBestEl: HTMLElement;
 
   private flashText = "";
   private flashUntil = 0;
@@ -105,6 +114,7 @@ export class Hud {
         <div class="hud-start-kicker">雪岭刻滑 · 程序化 3D 滑雪学习版</div>
         <div class="hud-start-title">刻滑 · 换刃 · 腾空</div>
         <div class="hud-start-sub">A/D 换刃 · W/S 重心 · C 刹车 · Space 跳跃 · Shift 加速</div>
+        <div class="hud-start-sub" data-hud="startBest"></div>
       </div>
       <div class="hud-panel hud-hint">
         <span class="hud-hint-desktop">
@@ -145,10 +155,12 @@ export class Hud {
     this.overlayEl = requireElement(root, '[data-hud="overlay"]');
     this.dialogEl = requireElement(root, '[data-hud="dialog"]');
     this.startEl = requireElement(root, '[data-hud="start"]');
+    this.startBestEl = requireElement(root, '[data-hud="startBest"]');
   }
 
-  /** 开局/重开时的非阻断雪山标题横幅（不暂停滑行、不占 HUD 面板布局）。 */
-  showStart(): void {
+  /** 开局/重开时的非阻断雪山标题横幅（不暂停滑行、不占 HUD 面板布局），附历史最好成绩。 */
+  showStart(info?: HudInfo): void {
+    if (info) this.startBestEl.textContent = formatStartSummary(info);
     this.startEl.hidden = true;
     void this.startEl.offsetWidth;
     this.startEl.hidden = false;

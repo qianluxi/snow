@@ -17,6 +17,7 @@ import {
   poseTargets,
   resolveWeatherTokens,
   ridgeHeightAt,
+  ridgeMistSpecs,
   rockVariantIndex,
   sceneryExtraSpecs,
   snowStreakAngle,
@@ -36,7 +37,8 @@ import {
 } from "../src/view/renderer.ts";
 import { ENV_LIGHT_TOKENS, LOW_LIGHT_TOKENS, SKY_PRESETS, STYLE, isWeatherPreset } from "../src/style.ts";
 import { generateWorld } from "../src/world/mountain.ts";
-import { meterVisual } from "../src/ui/hud.ts";
+import { formatStartSummary, meterVisual } from "../src/ui/hud.ts";
+import type { SaveData } from "../src/persistence.ts";
 
 test("leanTarget：e=0 回正，e>0（右转）绕 z 轴正向旋转，e<0 反号", () => {
   assert.equal(leanTarget(0), 0);
@@ -438,6 +440,44 @@ test("远山薄云：云团数量/位置确定性、横向覆盖远山且位于�
   }
   const xs = a.map((puff) => puff.x);
   assert.ok(Math.max(...xs) - Math.min(...xs) > 1200, "云层应横向铺开覆盖远山");
+});
+
+test("山脊顶部薄雾：8 条扁长雾带确定、覆盖山脊且位于山体上方", () => {
+  const a = ridgeMistSpecs();
+  const b = ridgeMistSpecs(0x6d157);
+  assert.deepEqual(a, b);
+  assert.equal(a.length, 8);
+  for (const puff of a) {
+    assert.ok(Number.isFinite(puff.x + puff.y + puff.z + puff.sx + puff.sy + puff.sz));
+    assert.ok(puff.x >= -900 && puff.x <= 900);
+    assert.ok(puff.y >= 82 && puff.y <= 140, "薄雾应贴山脊顶部区间");
+    assert.ok(puff.z >= 620 && puff.z <= 690);
+    assert.ok(puff.sx > puff.sy * 5, "雾带应为扁长条状");
+  }
+  const xs = a.map((p) => p.x);
+  assert.ok(Math.max(...xs) - Math.min(...xs) > 1300, "薄雾应横向覆盖山脊");
+  assert.notDeepEqual(a, ridgeMistSpecs(7));
+});
+
+test("开局成绩摘要：无记录显示占位，有记录显示最佳用时与分数", () => {
+  const base: SaveData = {
+    version: 2,
+    seed: 1,
+    track: "t",
+    tuningVersion: 1,
+    bestTime: null,
+    bestScore: 0,
+    bestDistance: 0,
+  };
+  const empty = formatStartSummary({ seed: 1, save: base });
+  assert.match(empty, /--:--\.-/);
+  assert.match(empty, /0/);
+  const full = formatStartSummary({ seed: 1, save: { ...base, bestTime: 75.4, bestScore: 1234.6 } });
+  assert.ok(full.includes("01:15.4"), full);
+  assert.ok(full.includes("1235"), full);
+  const bad = formatStartSummary({ seed: 1, save: { ...base, bestTime: Number.NaN, bestScore: Number.NaN } });
+  assert.match(bad, /--:--\.-/);
+  assert.ok(bad.includes("0"));
 });
 
 test("HUD 动态仪表映射：换刃/重心数值、左右填充位置与正负色标", () => {
