@@ -29,16 +29,13 @@ import {
   ROCK_HALF_HEIGHT_FACTOR,
   ROCK_RADIUS_X_FACTOR,
   ROCK_RADIUS_Z_FACTOR,
-  TREE_CANOPY_BASE,
-  TREE_CANOPY_HEIGHT,
-  TREE_CANOPY_RADIUS,
   TREE_TRUNK_BOTTOM_RADIUS,
   TREE_TRUNK_HEIGHT,
   TREE_TRUNK_TOP_RADIUS,
   rockGeometry,
   treeGeometry,
 } from "../world/geometry.ts";
-import { mulberry32, type World } from "../world/mountain.ts";
+import { mulberry32, type Rock, type Tree, type World } from "../world/mountain.ts";
 
 const TERRAIN_MIN_X = -170;
 const TERRAIN_MAX_X = 170;
@@ -59,19 +56,23 @@ const RIDGE_SEGMENTS = 64;
 const RIDGE_HALF_WIDTH = 900;
 const RIDGE_BOTTOM_Y = -160;
 
-const TRAIL_CAPACITY = 256;
-const TRAIL_SPACING = 0.9;
+const TRAIL_CAPACITY = 512;
+const TRAIL_SPACING = 0.75;
 const TRAIL_LENGTH = 0.95;
 const TRAIL_LIFETIME = 10;
 const TRAIL_FADE_TIME = 2;
 const TRAIL_OFFSET = 0.3;
 
-const SPRAY_CAPACITY = 192;
+const SPRAY_CAPACITY = 256;
 const SPRAY_GRAVITY = 6;
 
 const WEATHER_TRANSITION_SECONDS = 1.5;
 
 const TERRAIN_TEXTURE_SEED = 0x7e44a1;
+
+const BACKDROP_PARALLAX_X = 0.5;
+const BACKDROP_PARALLAX_Y = 0.2;
+const BACKDROP_PARALLAX_Z = 0.9;
 
 interface Snowflake {
   x: number;
@@ -79,6 +80,11 @@ interface Snowflake {
   z: number;
   speed: number;
   phase: number;
+  driftX: number;
+  driftZ: number;
+  size: number;
+  opacity: number;
+  streak: number;
 }
 
 interface SprayParticle {
@@ -96,13 +102,99 @@ interface RidgeSpec {
   color: string;
   seed: number;
   renderOrder: number;
+  depth: number;
+  peaks: number;
 }
 
 const RIDGE_SPECS: readonly RidgeSpec[] = [
-  { z: 520, minHeight: 60, maxHeight: 90, color: STYLE.ridgeNear, seed: 0x1a2b3c, renderOrder: -950 },
-  { z: 600, minHeight: 80, maxHeight: 125, color: STYLE.ridgeMid, seed: 0x2b3c4d, renderOrder: -940 },
-  { z: 700, minHeight: 100, maxHeight: 160, color: STYLE.ridgeFar, seed: 0x3c4d5e, renderOrder: -930 },
+  { z: 520, minHeight: 60, maxHeight: 108, color: STYLE.ridgeNear, seed: 0x1a2b3c, renderOrder: -950, depth: 70, peaks: 4 },
+  { z: 600, minHeight: 85, maxHeight: 150, color: STYLE.ridgeMid, seed: 0x2b3c4d, renderOrder: -940, depth: 90, peaks: 4 },
+  { z: 700, minHeight: 110, maxHeight: 195, color: STYLE.ridgeFar, seed: 0x3c4d5e, renderOrder: -930, depth: 110, peaks: 5 },
 ];
+
+export interface RidgeProfileSpec {
+  minHeight: number;
+  maxHeight: number;
+  seed: number;
+  peaks?: number;
+}
+
+/**
+ * 纯函数：确定性的多峰山脊剖面高度（m）。
+ * 每层生成 peaks 个独立峰顶（位置/高度/宽度由 seed 决定），峰间自然落到山谷基座，
+ * 保证有明显峰顶、山脊与山谷，而不是单一正弦平面。
+ */
+export function ridgeHeightAt(x: number, spec: RidgeProfileSpec, halfWidth = RIDGE_HALF_WIDTH): number {
+  const peaks = Math.max(1, Math.floor(spec.peaks ?? 4));
+  const rng = mulberry32(spec.seed);
+  const base = spec.minHeight * 0.52;
+  const span = halfWidth * 2;
+  let height = base;
+  for (let i = 0; i < peaks; i++) {
+    const center = -halfWidth + ((i + 0.5 + (rng() - 0.5) * 0.45) / peaks) * span;
+    const peakHeight = spec.minHeight + (spec.maxHeight - spec.minHeight) * (0.72 + 0.28 * rng());
+    const width = (span / peaks) * (0.78 + 0.42 * rng());
+    const d = Math.abs(x - center) / width;
+    if (d < 1) {
+      const profile = Math.pow(1 - d, 1.18);
+      height = Math.max(height, peakHeight * profile + spec.minHeight * 0.35 * (1 - profile));
+    }
+  }
+  return Math.min(spec.maxHeight, Math.max(spec.minHeight * 0.45, height));
+}
+
+export interface TreeTierSpec {
+  radius: number;
+  height: number;
+  base: number;
+  snow: number;
+}
+
+/**
+ * 5 种松树轮廓（专家意见 #3）：经典锥形、三层塔形、细长尖塔、宽冠三层、四层雪松。
+ * 所有层都限制在共享碰撞树冠范围（底 1.0*scale、顶 4.4*scale、底半径 1.35*scale）内。
+ */
+export const TREE_VARIANTS: readonly (readonly TreeTierSpec[])[] = [
+  [{ radius: 1.35, height: 3.4, base: 1.0, snow: 0.34 }],
+  [
+    { radius: 1.35, height: 1.55, base: 1.0, snow: 0.28 },
+    { radius: 1.05, height: 1.45, base: 2.0, snow: 0.42 },
+    { radius: 0.72, height: 1.35, base: 2.9, snow: 0.58 },
+  ],
+  [
+    { radius: 1.0, height: 1.7, base: 1.0, snow: 0.3 },
+    { radius: 0.82, height: 1.6, base: 2.0, snow: 0.46 },
+    { radius: 0.6, height: 1.6, base: 2.75, snow: 0.62 },
+  ],
+  [
+    { radius: 1.35, height: 1.8, base: 1.0, snow: 0.3 },
+    { radius: 1.1, height: 1.7, base: 2.0, snow: 0.44 },
+    { radius: 0.8, height: 1.5, base: 2.85, snow: 0.56 },
+  ],
+  [
+    { radius: 1.2, height: 1.25, base: 1.0, snow: 0.36 },
+    { radius: 1.05, height: 1.25, base: 1.85, snow: 0.48 },
+    { radius: 0.85, height: 1.2, base: 2.65, snow: 0.58 },
+    { radius: 0.55, height: 1.1, base: 3.25, snow: 0.7 },
+  ],
+];
+
+export function treeVariantIndex(tree: { variant?: number; tone: number }): number {
+  const count = TREE_VARIANTS.length;
+  if (typeof tree.variant === "number" && Number.isFinite(tree.variant)) {
+    return ((Math.floor(tree.variant) % count) + count) % count;
+  }
+  const tone = Number.isFinite(tree.tone) ? clamp(tree.tone, 0, 0.999) : 0;
+  return Math.min(count - 1, Math.floor(tone * count));
+}
+
+export function rockVariantIndex(rock: { variant?: number; tone: number }): number {
+  if (typeof rock.variant === "number" && Number.isFinite(rock.variant)) {
+    return ((Math.floor(rock.variant) % 3) + 3) % 3;
+  }
+  const tone = Number.isFinite(rock.tone) ? clamp(rock.tone, 0, 0.999) : 0;
+  return Math.min(2, Math.floor(tone * 3));
+}
 
 interface DisjointTimerQueryExt {
   TIME_ELAPSED_EXT: number;
@@ -247,6 +339,58 @@ export function landingSprayCount(prevAirTime: number): number {
   return prevAirTime > 0.2 ? 28 : 14;
 }
 
+/** 纯函数：落地雪雾扩散粒数，滞空越久雪雾越多（4–10 粒），用于短时间雪雾效果。 */
+export function landingMistCount(prevAirTime: number): number {
+  const air = Math.max(0, Number.isFinite(prevAirTime) ? prevAirTime : 0);
+  return Math.round(clamp(4 + air * 5, 4, 10));
+}
+
+/** 纯函数：刻滑喷雪扇形参数。edge 决定扇形偏向，r∈[0,1) 为随机数，产生 ±0.8 的扇面扩散。 */
+export function sprayFanCone(edge: number, r: number): { lateral: number; spread: number } {
+  const e = clamp(Number.isFinite(edge) ? edge : 0, -1, 1);
+  const t = clamp(Number.isFinite(r) ? r : 0.5, 0, 1);
+  return { lateral: e * (1.1 + t * 1.5), spread: (t - 0.5) * 1.6 };
+}
+
+export interface ReplayPose {
+  t: number;
+  x: number;
+  z: number;
+  heading: number;
+  edge: number;
+  weight: number;
+  speed: number;
+  grounded: boolean;
+}
+
+/**
+ * 纯函数：确定性的刻滑回放轨迹（专家意见 #5）。
+ * 不依赖随机数，从 z=60 出发做连续换刃转弯，用于累积滑痕/喷雪后截取动态验收画面。
+ */
+export function deterministicReplayPoses(duration = 5, step = 1 / 60): ReplayPose[] {
+  const dt = Number.isFinite(step) && step > 0 ? Math.min(0.05, step) : 1 / 60;
+  const total = Number.isFinite(duration) && duration > 0 ? Math.min(30, duration) : 5;
+  const frames = Math.floor(total / dt);
+  const poses: ReplayPose[] = [];
+  let x = 0;
+  let z = 60;
+  for (let i = 0; i <= frames; i++) {
+    const t = i * dt;
+    const cycle = t * 1.65;
+    const heading = -0.5 * Math.cos(cycle);
+    const edge = clamp(-Math.sin(cycle) * 1.1, -1, 1);
+    const weight = 0.35 * Math.sin(t * 1.1);
+    const speed = 15 + 4 * Math.sin(t * 0.6 + 0.5);
+    poses.push({ t, x, z, heading, edge, weight, speed, grounded: true });
+    x += Math.sin(heading) * speed * dt;
+    z += Math.cos(heading) * speed * dt;
+    const limit = corridorHalfWidth(z) * 0.75;
+    if (x > limit) x = limit;
+    else if (x < -limit) x = -limit;
+  }
+  return poses;
+}
+
 /** 纯函数：相机滚转目标（rad），接地 ±0.045、腾空 ±0.02（P0-3）。 */
 export function cameraRollTarget(edge: number, grounded: boolean): number {
   const e = clamp(Number.isFinite(edge) ? edge : 0, -1, 1);
@@ -271,10 +415,12 @@ export interface TerrainColorFactors {
   steep: number;
   ripple: number;
   facing: number;
+  /** 压雪机纹理（沿坡向的细密平行条纹，0–1）。 */
+  groomed: number;
   mix: number;
 }
 
-/** 纯函数：雪面多频起伏 + 迎光/背光方向明暗（P0-1）。 */
+/** 纯函数：雪面多频起伏 + 压雪条纹 + 迎光/背光方向明暗（P0-1 / 专家意见 #2）。 */
 export function terrainColorFactors(x: number, z: number, nx: number, ny: number, nz: number): TerrainColorFactors {
   const steep = clamp((1 - ny) * 2.6, 0, 1);
   const ripple =
@@ -284,8 +430,9 @@ export function terrainColorFactors(x: number, z: number, nx: number, ny: number
         0.3 * Math.sin(x * 0.21 - z * 0.13) +
         0.15 * Math.sin(z * 0.37 + x * 0.19));
   const facing = clamp(nx * SUN_DIRECTION.x + ny * SUN_DIRECTION.y + nz * SUN_DIRECTION.z, 0, 1);
-  const mix = clamp(0.3 + 0.55 * ripple + 0.15 * facing - 0.15 * steep, 0, 1);
-  return { steep, ripple, facing, mix };
+  const groomed = 0.5 + 0.5 * Math.sin(x * 2.4 + 0.18 * Math.sin(z * 0.09));
+  const mix = clamp(0.28 + 0.5 * ripple + 0.16 * facing - 0.15 * steep + 0.08 * (groomed - 0.5), 0, 1);
+  return { steep, ripple, facing, groomed, mix };
 }
 
 function tileValueNoise(size: number, period: number, rng: () => number): Float32Array {
@@ -329,7 +476,14 @@ export function createTerrainHeightField(size: number, seed: number): Float32Arr
     for (let i = 0; i < field.length; i++) field[i] += noise[i] * amp;
     total += amp;
   }
-  for (let i = 0; i < field.length; i++) field[i] = field[i] / total + (rng() - 0.5) * 0.08;
+  // 压雪机方向性条纹：沿 x 方向等距平行雪脊（可平铺），叠加在 fbm 微起伏上。
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = y * size + x;
+      const corduroy = 0.03 * Math.sin((x / size) * Math.PI * 2 * 40);
+      field[i] = field[i] / total + corduroy + (rng() - 0.5) * 0.08;
+    }
+  }
   return field;
 }
 
@@ -357,12 +511,17 @@ export function terrainRoughnessBytes(size: number, seed: number): Uint8Array {
   const rng = mulberry32(seed);
   const noise = tileValueNoise(size, 16, rng);
   const data = new Uint8Array(size * size * 4);
-  for (let i = 0; i < size * size; i++) {
-    const value = Math.round((0.78 + clamp(noise[i], 0, 1) * 0.18) * 255);
-    data[i * 4] = value;
-    data[i * 4 + 1] = value;
-    data[i * 4 + 2] = value;
-    data[i * 4 + 3] = 255;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = y * size + x;
+      // 压雪纹路处略降低粗糙度，让迎光面出现细密的雪脊高光。
+      const corduroy = 0.03 * Math.sin((x / size) * Math.PI * 2 * 40);
+      const value = Math.round(clamp(0.78 + clamp(noise[i], 0, 1) * 0.16 - corduroy, 0.78, 0.96) * 255);
+      data[i * 4] = value;
+      data[i * 4 + 1] = value;
+      data[i * 4 + 2] = value;
+      data[i * 4 + 3] = 255;
+    }
   }
   return data;
 }
@@ -402,6 +561,7 @@ function lerpWeather(from: WeatherTokens, to: WeatherTokens, t: number, out: Wea
   out.fillIntensity = lerp(from.fillIntensity, to.fillIntensity, t);
   out.fogNear = lerp(from.fogNear, to.fogNear, t);
   out.fogFar = lerp(from.fogFar, to.fogFar, t);
+  out.snowTint = `#${new THREE.Color(from.snowTint).lerp(new THREE.Color(to.snowTint), t).getHexString()}`;
   out.snowOpacity = lerp(from.snowOpacity, to.snowOpacity, t);
   out.snowSizeScale = lerp(from.snowSizeScale, to.snowSizeScale, t);
 }
@@ -502,7 +662,7 @@ export class Renderer {
   private readonly playerRoot: THREE.Group;
   private readonly playerBody: THREE.Group;
   private readonly snow: THREE.Points;
-  private snowMaterial!: THREE.PointsMaterial;
+  private snowMaterial!: THREE.ShaderMaterial;
   private readonly snowData: Snowflake[] = [];
   private readonly snowPositions: Float32Array;
   private readonly snowRng: () => number;
@@ -516,6 +676,7 @@ export class Renderer {
   private skyPosition!: THREE.BufferAttribute;
   private skyColors!: Float32Array;
   private readonly ridgeMeshes: THREE.Mesh[] = [];
+  private readonly terrainMaterials: THREE.MeshStandardMaterial[] = [];
   private readonly horizonGlow: THREE.Mesh;
   private readonly blobShadow: THREE.Mesh;
   private readonly tmpNormal = new THREE.Vector3();
@@ -599,6 +760,9 @@ export class Renderer {
     const ratio = this.effectivePixelRatio();
     this.webgl.setPixelRatio(ratio);
     if (this.composer) this.composer.setPixelRatio(ratio);
+    if (this.snowMaterial) {
+      this.snowMaterial.uniforms.uScale.value = window.innerHeight * 0.5 * ratio;
+    }
   }
 
   private readonly onResize = (): void => {
@@ -726,27 +890,81 @@ export class Renderer {
 
     this.snowRng = mulberry32(SNOW_RNG_SEED);
     this.snowPositions = new Float32Array(this.snowCount * 3);
+    const snowSizes = new Float32Array(this.snowCount);
+    const snowOpacities = new Float32Array(this.snowCount);
+    const snowStreaks = new Float32Array(this.snowCount);
     for (let i = 0; i < this.snowCount; i++) {
-      this.snowData.push({
+      const driftAngle = this.snowRng() * Math.PI * 2;
+      const driftSpeed = 0.2 + this.snowRng() * 0.9;
+      const flake: Snowflake = {
         x: (this.snowRng() * 2 - 1) * 45,
         y: this.snowRng() * 26,
         z: (this.snowRng() * 2 - 1) * 45,
         speed: 1.2 + this.snowRng() * 1.6,
         phase: this.snowRng() * Math.PI * 2,
-      });
+        driftX: Math.sin(driftAngle) * driftSpeed,
+        driftZ: Math.cos(driftAngle) * driftSpeed,
+        size: 0.55 + this.snowRng() * 1.05,
+        opacity: 0.42 + this.snowRng() * 0.58,
+        streak: this.snowRng() < 0.28 ? 1 : 0,
+      };
+      this.snowData.push(flake);
+      snowSizes[i] = flake.size;
+      snowOpacities[i] = flake.opacity;
+      snowStreaks[i] = flake.streak;
     }
     const snowGeo = new THREE.BufferGeometry();
     snowGeo.setAttribute("position", new THREE.BufferAttribute(this.snowPositions, 3));
+    snowGeo.setAttribute("aSize", new THREE.BufferAttribute(snowSizes, 1));
+    snowGeo.setAttribute("aOpacity", new THREE.BufferAttribute(snowOpacities, 1));
+    snowGeo.setAttribute("aStreak", new THREE.BufferAttribute(snowStreaks, 1));
     const flakeTexture = createFlakeTexture();
-    this.snowMaterial = new THREE.PointsMaterial({
-      color: new THREE.Color(STYLE.snowflake),
-      map: flakeTexture ?? undefined,
-      size: this.profile.snowSize,
+    this.snowMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(STYLE.snowflake) },
+        uOpacity: { value: SNOW_OPACITY },
+        uSize: { value: this.profile.snowSize },
+        uScale: { value: window.innerHeight * 0.5 * this.effectivePixelRatio() },
+      },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aOpacity;
+        attribute float aStreak;
+        uniform float uSize;
+        uniform float uScale;
+        varying float vOpacity;
+        varying float vStreak;
+        void main() {
+          vOpacity = aOpacity;
+          vStreak = aStreak;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          float stretch = mix(1.0, 2.4, step(0.5, aStreak));
+          gl_PointSize = uSize * aSize * stretch * (uScale / max(1.0, -mv.z));
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying float vOpacity;
+        varying float vStreak;
+        void main() {
+          vec2 pc = gl_PointCoord - 0.5;
+          float alpha;
+          if (vStreak > 0.5) {
+            float thin = 1.0 - smoothstep(0.04, 0.16, abs(pc.x));
+            float ends = 1.0 - smoothstep(0.28, 0.5, abs(pc.y));
+            alpha = thin * ends;
+          } else {
+            alpha = 1.0 - smoothstep(0.18, 0.5, length(pc));
+          }
+          float outAlpha = alpha * vOpacity * uOpacity;
+          if (outAlpha < 0.01) discard;
+          gl_FragColor = vec4(uColor, outAlpha);
+        }
+      `,
       transparent: true,
-      opacity: SNOW_OPACITY,
       depthWrite: false,
-      sizeAttenuation: true,
-      alphaTest: flakeTexture ? 0.02 : 0,
     });
     this.snow = new THREE.Points(snowGeo, this.snowMaterial);
     this.snow.frustumCulled = false;
@@ -911,8 +1129,9 @@ export class Renderer {
     this.fill.color.set(tokens.fillColor);
     this.fill.intensity = tokens.fillIntensity;
     this.updateSkyColors(tokens.skyZenith, tokens.skyHorizon, tokens.skyNadir);
-    this.snowMaterial.opacity = tokens.snowOpacity;
-    this.snowMaterial.size = this.profile.snowSize * tokens.snowSizeScale;
+    for (const mat of this.terrainMaterials) mat.color.set(tokens.snowTint);
+    this.snowMaterial.uniforms.uOpacity.value = tokens.snowOpacity;
+    this.snowMaterial.uniforms.uSize.value = this.profile.snowSize * tokens.snowSizeScale;
   }
 
   private updateWeather(dt: number): void {
@@ -995,54 +1214,64 @@ export class Renderer {
     return mesh;
   }
 
-  /** 相机相对的远景山脊带（P1-3）：先画、不写深度，不参与雾。 */
+  /**
+   * 立体远景山体（专家意见 #1）：每层含前坡底、山脊峰线、后坡底三行顶点，
+   * 形成有纵深的 3D 山体；峰顶按海拔混入雪线亮色，底部融入雾色形成空气透视。
+   */
   private buildRidgeLayer(spec: RidgeSpec): THREE.Mesh {
     const columns = RIDGE_SEGMENTS + 1;
-    const positions = new Float32Array(columns * 2 * 3);
-    const colors = new Float32Array(columns * 2 * 3);
-    const indices = new Uint16Array((columns - 1) * 6);
-    const rng = mulberry32(spec.seed);
+    const rows = 3;
+    const positions = new Float32Array(columns * rows * 3);
+    const colors = new Float32Array(columns * rows * 3);
+    const indices = new Uint16Array((columns - 1) * (rows - 1) * 6);
     const bottom = new THREE.Color(this.weatherCurrent.fogColor);
-    const top = new THREE.Color(spec.color);
-    const phase1 = rng() * Math.PI * 2;
-    const phase2 = rng() * Math.PI * 2;
-    const phase3 = rng() * Math.PI * 2;
-    const mid = (spec.minHeight + spec.maxHeight) / 2;
-    const amp = (spec.maxHeight - spec.minHeight) / 2;
+    const base = new THREE.Color(spec.color);
+    const snowCrest = new THREE.Color(STYLE.ridgeSnowCrest);
+    const back = new THREE.Color().copy(bottom).lerp(base, 0.3);
+    const color = new THREE.Color();
+    const valley = spec.minHeight * 0.52;
+    const range = Math.max(1, spec.maxHeight - valley);
+    const frontZ = spec.z - spec.depth * 0.5;
+    const backZ = spec.z + spec.depth;
     for (let c = 0; c < columns; c++) {
       const x = -RIDGE_HALF_WIDTH + (2 * RIDGE_HALF_WIDTH * c) / RIDGE_SEGMENTS;
-      const wave =
-        0.55 * Math.sin(c * 0.17 + phase1) +
-        0.3 * Math.sin(c * 0.41 + phase2) +
-        0.15 * Math.sin(c * 0.93 + phase3);
-      const jitter = (rng() - 0.5) * 0.35;
-      const peak = clamp(mid + amp * (wave + jitter), spec.minHeight * 0.75, spec.maxHeight);
-      const base = c * 6;
-      positions[base] = x;
-      positions[base + 1] = RIDGE_BOTTOM_Y;
-      positions[base + 2] = spec.z;
-      positions[base + 3] = x;
-      positions[base + 4] = peak;
-      positions[base + 5] = spec.z;
-      colors[base] = bottom.r;
-      colors[base + 1] = bottom.g;
-      colors[base + 2] = bottom.b;
-      colors[base + 3] = top.r;
-      colors[base + 4] = top.g;
-      colors[base + 5] = top.b;
+      const crest = ridgeHeightAt(x, spec);
+      const snow = clamp((crest - valley) / range, 0, 1);
+      const f = c * rows * 3;
+      positions[f] = x;
+      positions[f + 1] = RIDGE_BOTTOM_Y;
+      positions[f + 2] = frontZ;
+      colors[f] = bottom.r;
+      colors[f + 1] = bottom.g;
+      colors[f + 2] = bottom.b;
+      positions[f + 3] = x;
+      positions[f + 4] = crest;
+      positions[f + 5] = spec.z;
+      color.copy(base).lerp(snowCrest, 0.16 + snow * 0.52);
+      colors[f + 3] = color.r;
+      colors[f + 4] = color.g;
+      colors[f + 5] = color.b;
+      positions[f + 6] = x;
+      positions[f + 7] = RIDGE_BOTTOM_Y;
+      positions[f + 8] = backZ;
+      colors[f + 6] = back.r;
+      colors[f + 7] = back.g;
+      colors[f + 8] = back.b;
     }
     let i = 0;
     for (let c = 0; c < columns - 1; c++) {
-      const a = c * 2;
-      const b = a + 1;
-      const d = a + 2;
-      const e = a + 3;
-      indices[i++] = a;
-      indices[i++] = b;
-      indices[i++] = d;
-      indices[i++] = b;
-      indices[i++] = e;
-      indices[i++] = d;
+      for (let r = 0; r < rows - 1; r++) {
+        const a = c * rows + r;
+        const b = a + 1;
+        const d = (c + 1) * rows + r;
+        const e = d + 1;
+        indices[i++] = a;
+        indices[i++] = b;
+        indices[i++] = d;
+        indices[i++] = b;
+        indices[i++] = e;
+        indices[i++] = d;
+      }
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
@@ -1154,6 +1383,7 @@ export class Renderer {
 
     const snowLight = new THREE.Color(STYLE.terrainSnowLight);
     const snowShade = new THREE.Color(STYLE.terrainSnowShade);
+    const snowCool = new THREE.Color(STYLE.terrainSnowCool);
     const rockTint = new THREE.Color(STYLE.terrainRockTint);
     const color = new THREE.Color();
 
@@ -1173,6 +1403,8 @@ export class Renderer {
         const n = normalAt(x, z, 1);
         const factors = terrainColorFactors(x, z, n.nx, n.ny, n.nz);
         color.copy(snowShade).lerp(snowLight, factors.mix);
+        color.lerp(snowCool, (1 - factors.facing) * 0.22);
+        color.lerp(snowLight, factors.groomed * 0.05);
         color.lerp(rockTint, factors.steep * 0.55);
         colors[p] = color.r;
         colors[p + 1] = color.g;
@@ -1210,9 +1442,10 @@ export class Renderer {
       roughness: 0.86,
       metalness: 0,
       normalMap: this.createTerrainNormalMap(),
-      normalScale: new THREE.Vector2(0.35, 0.35),
+      normalScale: new THREE.Vector2(0.45, 0.45),
       roughnessMap: this.createTerrainRoughnessMap(),
     });
+    this.terrainMaterials.push(mat);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = "terrain";
     mesh.receiveShadow = this.profile.shadows;
@@ -1248,6 +1481,7 @@ export class Renderer {
     group.name = "terrain-skirts";
     const snowLight = new THREE.Color(STYLE.terrainSnowLight);
     const snowShade = new THREE.Color(STYLE.terrainSnowShade);
+    const snowCool = new THREE.Color(STYLE.terrainSnowCool);
     const rockTint = new THREE.Color(STYLE.terrainRockTint);
     const fogColor = new THREE.Color(STYLE.skyHorizon);
     const color = new THREE.Color();
@@ -1259,6 +1493,7 @@ export class Renderer {
       roughness: 0.94,
       metalness: 0,
     });
+    this.terrainMaterials.push(mat);
     for (const side of [-1, 1]) {
       const positions = new Float32Array(cols * rows * 3);
       const colors = new Float32Array(cols * rows * 3);
@@ -1280,6 +1515,7 @@ export class Renderer {
           const n = normalAt(x, z, 1);
           const factors = terrainColorFactors(x, z, n.nx, n.ny, n.nz);
           color.copy(snowShade).lerp(snowLight, factors.mix);
+          color.lerp(snowCool, (1 - factors.facing) * 0.22);
           color.lerp(rockTint, factors.steep * 0.55);
           color.lerp(fogColor, t);
           colors[p] = color.r;
@@ -1333,7 +1569,7 @@ export class Renderer {
     const mat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.5,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -1384,74 +1620,97 @@ export class Renderer {
 
   private addTrees(world: World): void {
     if (world.trees.length === 0) return;
-    const coneGeo = new THREE.ConeGeometry(TREE_CANOPY_RADIUS, TREE_CANOPY_HEIGHT, 6);
-    const topGeo = this.profile.sceneryDetail
-      ? new THREE.ConeGeometry(TREE_CANOPY_RADIUS * 0.78, TREE_CANOPY_HEIGHT * 0.5, 6)
-      : null;
     const trunkGeo = new THREE.CylinderGeometry(TREE_TRUNK_TOP_RADIUS, TREE_TRUNK_BOTTOM_RADIUS, TREE_TRUNK_HEIGHT, 5);
     const canopyMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.instanceBase), flatShading: true, roughness: 0.9 });
+    const snowCapMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.treeSnowCap), flatShading: true, roughness: 0.82 });
     const trunkMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.treeTrunk), flatShading: true, roughness: 0.95 });
-    const cones = new THREE.InstancedMesh(coneGeo, canopyMat, world.trees.length);
-    const tops = topGeo ? new THREE.InstancedMesh(topGeo, canopyMat, world.trees.length) : null;
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, world.trees.length);
 
+    const canopyDeep = new THREE.Color(STYLE.treeCanopyDeep);
     const canopyDark = new THREE.Color(STYLE.treeCanopyDark);
     const canopyLight = new THREE.Color(STYLE.treeCanopyLight);
     const snowDust = new THREE.Color(STYLE.treeSnowDust);
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
-    const topColor = new THREE.Color();
-    world.trees.forEach((tree, index) => {
-      const s = tree.scale;
+    const tierColor = new THREE.Color();
+
+    const buckets: Tree[][] = TREE_VARIANTS.map(() => []);
+    for (const tree of world.trees) buckets[treeVariantIndex(tree)].push(tree);
+
+    let trunkIndex = 0;
+    for (const tree of world.trees) {
       const geo = treeGeometry(tree);
-      dummy.position.set(tree.x, tree.y + TREE_CANOPY_BASE * s + (TREE_CANOPY_HEIGHT * s) / 2, tree.z);
-      dummy.rotation.set(0, tree.tone * Math.PI * 2, 0);
-      dummy.scale.set(s, s, s);
-      dummy.updateMatrix();
-      cones.setMatrixAt(index, dummy.matrix);
-      color.copy(canopyDark).lerp(canopyLight, tree.tone);
-      cones.setColorAt(index, color);
-
-      if (tops) {
-        const topBase = TREE_CANOPY_BASE + TREE_CANOPY_HEIGHT * 0.5;
-        dummy.position.set(tree.x, tree.y + (topBase + TREE_CANOPY_HEIGHT * 0.25) * s, tree.z);
-        dummy.rotation.set(0, tree.tone * Math.PI * 2 + 0.35, 0);
-        dummy.scale.set(s, s, s);
-        dummy.updateMatrix();
-        tops.setMatrixAt(index, dummy.matrix);
-        topColor.copy(color).lerp(snowDust, 0.5 + tree.tone * 0.22);
-        tops.setColorAt(index, topColor);
-      }
-
+      const s = tree.scale;
       dummy.position.set(tree.x, (geo.trunk.yMin + geo.trunk.yMax) / 2, tree.z);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(s, s, s);
       dummy.updateMatrix();
-      trunks.setMatrixAt(index, dummy.matrix);
-    });
-    cones.instanceMatrix.needsUpdate = true;
-    if (cones.instanceColor) cones.instanceColor.needsUpdate = true;
-    cones.castShadow = this.profile.shadows;
-    cones.receiveShadow = this.profile.shadows;
-    this.scene.add(cones);
-    if (tops) {
-      tops.instanceMatrix.needsUpdate = true;
-      if (tops.instanceColor) tops.instanceColor.needsUpdate = true;
-      tops.castShadow = this.profile.shadows;
-      tops.receiveShadow = this.profile.shadows;
-      this.scene.add(tops);
+      trunks.setMatrixAt(trunkIndex, dummy.matrix);
+      trunkIndex += 1;
     }
     trunks.instanceMatrix.needsUpdate = true;
     trunks.castShadow = this.profile.shadows;
     trunks.receiveShadow = this.profile.shadows;
     this.scene.add(trunks);
+
+    buckets.forEach((trees, variantIndex) => {
+      if (trees.length === 0) return;
+      const specs = TREE_VARIANTS[variantIndex];
+      const tiers = this.profile.sceneryDetail ? specs : specs.slice(0, 1);
+      for (const tier of tiers) {
+        const geo = new THREE.ConeGeometry(tier.radius, tier.height, 6);
+        const mesh = new THREE.InstancedMesh(geo, canopyMat, trees.length);
+        trees.forEach((tree, index) => {
+          const s = tree.scale;
+          dummy.position.set(tree.x, tree.y + (tier.base + tier.height / 2) * s, tree.z);
+          dummy.rotation.set(0, tree.tone * Math.PI * 2 + tier.base * 0.21, 0);
+          dummy.scale.set(s, s, s);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(index, dummy.matrix);
+          color.copy(canopyDeep).lerp(canopyDark, clamp(tree.tone * 1.6, 0, 1));
+          color.lerp(canopyLight, 0.2 + 0.45 * tree.tone);
+          tierColor.copy(color).lerp(snowDust, clamp(tier.snow + tree.tone * 0.14, 0, 1));
+          mesh.setColorAt(index, tierColor);
+        });
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        mesh.castShadow = this.profile.shadows;
+        mesh.receiveShadow = this.profile.shadows;
+        this.scene.add(mesh);
+      }
+
+      if (this.profile.sceneryDetail) {
+        let topTier = specs[0];
+        for (const spec of specs) {
+          if (spec.base + spec.height > topTier.base + topTier.height) topTier = spec;
+        }
+        const capGeo = new THREE.ConeGeometry(topTier.radius * 0.62, topTier.height * 0.45, 6);
+        const caps = new THREE.InstancedMesh(capGeo, snowCapMat, trees.length);
+        const capBase = topTier.base + topTier.height * 0.45;
+        trees.forEach((tree, index) => {
+          const s = tree.scale;
+          dummy.position.set(tree.x, tree.y + (capBase + topTier.height * 0.225) * s, tree.z);
+          dummy.rotation.set(0, tree.tone * Math.PI * 2 + 0.52, 0);
+          dummy.scale.set(s, s, s);
+          dummy.updateMatrix();
+          caps.setMatrixAt(index, dummy.matrix);
+        });
+        caps.instanceMatrix.needsUpdate = true;
+        caps.castShadow = false;
+        caps.receiveShadow = this.profile.shadows;
+        this.scene.add(caps);
+      }
+    });
   }
 
   private addRocks(world: World): void {
     if (world.rocks.length === 0) return;
-    const geo = new THREE.IcosahedronGeometry(1, 0);
+    const geos = [
+      new THREE.IcosahedronGeometry(1, 0),
+      new THREE.DodecahedronGeometry(1, 0),
+      new THREE.IcosahedronGeometry(1, 1),
+    ];
     const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.instanceBase), flatShading: true, roughness: 0.95 });
-    const rocks = new THREE.InstancedMesh(geo, mat, world.rocks.length);
     const capGeo = this.profile.sceneryDetail ? new THREE.IcosahedronGeometry(1, 0) : null;
     const capMat = capGeo
       ? new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.rockSnowCap), flatShading: true, roughness: 0.9 })
@@ -1461,37 +1720,46 @@ export class Renderer {
     const rockLight = new THREE.Color(STYLE.rockLight);
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
-    world.rocks.forEach((rock, index) => {
-      const rockGeo = rockGeometry(rock);
-      dummy.position.set(rock.x, rockGeo.centerY, rock.z);
-      dummy.rotation.set(rock.tone * 2, rock.rot, rock.tone);
-      dummy.scale.set(
-        rock.radius * ROCK_RADIUS_X_FACTOR,
-        rock.radius * ROCK_HALF_HEIGHT_FACTOR * rock.scale,
-        rock.radius * ROCK_RADIUS_Z_FACTOR,
-      );
-      dummy.updateMatrix();
-      rocks.setMatrixAt(index, dummy.matrix);
-      color.copy(rockDark).lerp(rockLight, rock.tone);
-      rocks.setColorAt(index, color);
-
-      if (caps) {
-        dummy.position.set(rock.x, rockGeo.centerY + rockGeo.halfHeight * 0.62, rock.z);
-        dummy.rotation.set(0, rock.rot + rock.tone, 0);
+    const buckets: Rock[][] = geos.map(() => []);
+    for (const rock of world.rocks) buckets[rockVariantIndex(rock)].push(rock);
+    let capIndex = 0;
+    buckets.forEach((rocks, variantIndex) => {
+      if (rocks.length === 0) return;
+      const mesh = new THREE.InstancedMesh(geos[variantIndex], mat, rocks.length);
+      const capScale = variantIndex === 1 ? 0.95 : variantIndex === 2 ? 0.58 : 0.78;
+      rocks.forEach((rock, index) => {
+        const rockGeo = rockGeometry(rock);
+        dummy.position.set(rock.x, rockGeo.centerY, rock.z);
+        dummy.rotation.set(rock.tone * 2 + variantIndex * 0.7, rock.rot, rock.tone + variantIndex * 0.4);
         dummy.scale.set(
-          rock.radius * ROCK_RADIUS_X_FACTOR * 0.78,
-          rockGeo.halfHeight * 0.34,
-          rock.radius * ROCK_RADIUS_Z_FACTOR * 0.78,
+          rock.radius * ROCK_RADIUS_X_FACTOR,
+          rock.radius * ROCK_HALF_HEIGHT_FACTOR * rock.scale,
+          rock.radius * ROCK_RADIUS_Z_FACTOR,
         );
         dummy.updateMatrix();
-        caps.setMatrixAt(index, dummy.matrix);
-      }
+        mesh.setMatrixAt(index, dummy.matrix);
+        color.copy(rockDark).lerp(rockLight, rock.tone);
+        mesh.setColorAt(index, color);
+
+        if (caps) {
+          dummy.position.set(rock.x, rockGeo.centerY + rockGeo.halfHeight * (0.5 + capScale * 0.16), rock.z);
+          dummy.rotation.set(0, rock.rot + rock.tone, 0);
+          dummy.scale.set(
+            rock.radius * ROCK_RADIUS_X_FACTOR * capScale,
+            rockGeo.halfHeight * 0.34,
+            rock.radius * ROCK_RADIUS_Z_FACTOR * capScale,
+          );
+          dummy.updateMatrix();
+          caps.setMatrixAt(capIndex, dummy.matrix);
+          capIndex += 1;
+        }
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.castShadow = this.profile.shadows;
+      mesh.receiveShadow = this.profile.shadows;
+      this.scene.add(mesh);
     });
-    rocks.instanceMatrix.needsUpdate = true;
-    if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
-    rocks.castShadow = this.profile.shadows;
-    rocks.receiveShadow = this.profile.shadows;
-    this.scene.add(rocks);
     if (caps) {
       caps.instanceMatrix.needsUpdate = true;
       caps.castShadow = false;
@@ -1564,10 +1832,14 @@ export class Renderer {
     const skiTipMat = material(STYLE.skierSkiTip, 0.5);
     const jacketMat = material(STYLE.skierJacket, 0.75);
     const trimMat = material(STYLE.skierJacketTrim, 0.7);
+    const zipMat = material(STYLE.skierJacketZip, 0.6);
     const pantsMat = material(STYLE.skierPants, 0.8);
+    const kneePadMat = material(STYLE.skierKneePad, 0.65);
     const helmetMat = material(STYLE.skierHelmet, 0.5);
     const goggleMat = material(STYLE.skierGoggle, 0.25);
+    const lensMat = material(STYLE.skierGoggleLens, 0.15);
     const poleMat = material(STYLE.skierPole, 0.4);
+    const gripMat = material(STYLE.skierPoleGrip, 0.75);
     const gloveMat = material(STYLE.skierGlove, 0.7);
     const bootMat = material(STYLE.skierBoot, 0.65);
     const packMat = material(STYLE.skierBackpack, 0.8);
@@ -1591,60 +1863,80 @@ export class Renderer {
       return mesh;
     };
 
-    // 双板 + 固定器 + 雪靴：独立枢轴，绕前进轴（z）滚转模拟压刃。
-    const bootGeo = new THREE.BoxGeometry(0.26, 0.34, 0.4);
-    const bindingGeo = new THREE.BoxGeometry(0.3, 0.12, 0.36);
+    // 双板：板身 + 三段弧形上翘板头 + 前后固定器 + 靴筒，绕前进轴（z）滚转模拟压刃。
     const skiPivots: THREE.Group[] = [];
     for (const side of [-1, 1]) {
       const ski = new THREE.Group();
       ski.position.set(side * 0.3, 0, 0);
       body.add(ski);
-      add(ski, new THREE.BoxGeometry(0.24, 0.09, 2.0), skiMat, 0, 0.055, 0.05);
-      add(ski, new THREE.BoxGeometry(0.24, 0.09, 0.42), skiTipMat, 0, 0.115, 1.2, -0.42);
-      add(ski, bindingGeo, bootMat, 0, 0.16, 0.0);
-      add(ski, bootGeo, bootMat, 0, 0.35, 0.02);
+      add(ski, new THREE.BoxGeometry(0.24, 0.075, 1.8), skiMat, 0, 0.05, -0.12);
+      add(ski, new THREE.BoxGeometry(0.24, 0.072, 0.34), skiTipMat, 0, 0.082, 0.94, -0.24);
+      add(ski, new THREE.BoxGeometry(0.22, 0.066, 0.3), skiTipMat, 0, 0.165, 1.09, -0.6);
+      add(ski, new THREE.BoxGeometry(0.19, 0.06, 0.24), skiTipMat, 0, 0.31, 1.17, -0.98);
+      add(ski, new THREE.BoxGeometry(0.28, 0.06, 0.1), bootMat, 0, 0.115, 0.19);
+      add(ski, new THREE.BoxGeometry(0.28, 0.06, 0.1), bootMat, 0, 0.115, -0.23);
+      add(ski, new THREE.BoxGeometry(0.26, 0.1, 0.36), bootMat, 0, 0.16, -0.02);
+      add(ski, new THREE.CylinderGeometry(0.125, 0.15, 0.3, 6), bootMat, 0, 0.34, -0.03);
       skiPivots.push(ski);
     }
     this.skiLeft = skiPivots[0];
     this.skiRight = skiPivots[1];
 
-    // 腿：髋部枢轴，便于收身/腾空收腿。
+    // 腿：锥形大腿/小腿 + 护膝，髋部枢轴便于收身/腾空收腿。
     const legPivots: THREE.Group[] = [];
     for (const side of [-1, 1]) {
       const leg = new THREE.Group();
       leg.position.set(side * 0.25, 1.05, -0.2);
       body.add(leg);
-      add(leg, new THREE.BoxGeometry(0.27, 0.52, 0.32), pantsMat, 0, -0.27, 0, 0.35);
-      add(leg, new THREE.BoxGeometry(0.24, 0.5, 0.27), pantsMat, side * 0.015, -0.55, 0.2, -0.3);
+      add(leg, new THREE.CylinderGeometry(0.145, 0.112, 0.52, 6), pantsMat, 0, -0.27, 0, 0.35);
+      const pad = add(leg, new THREE.IcosahedronGeometry(0.1, 0), kneePadMat, 0, -0.42, 0.24);
+      pad.scale.set(0.9, 1, 0.75);
+      add(leg, new THREE.CylinderGeometry(0.112, 0.085, 0.5, 6), pantsMat, side * 0.015, -0.55, 0.2, -0.3);
       legPivots.push(leg);
     }
     this.legLeft = legPivots[0];
     this.legRight = legPivots[1];
-    add(body, new THREE.BoxGeometry(0.62, 0.3, 0.44), pantsMat, 0, 1.02, -0.2, 0.12);
+    const pelvis = add(body, new THREE.CylinderGeometry(0.34, 0.28, 0.3, 6), pantsMat, 0, 1.02, -0.2, 0.12);
+    pelvis.scale.z = 0.72;
 
-    // 躯干枢轴。
+    // 躯干枢轴：锥形雪服 + 衣领 + 拉链 + 肩带 + 反光条 + 背包。
     const torso = new THREE.Group();
     torso.position.set(0, 1.32, -0.1);
     body.add(torso);
-    add(torso, new THREE.BoxGeometry(0.68, 0.82, 0.44), jacketMat, 0, 0, 0);
-    add(torso, new THREE.BoxGeometry(0.7, 0.14, 0.46), trimMat, 0, 0.2, 0);
-    add(torso, new THREE.BoxGeometry(0.44, 0.56, 0.2), packMat, 0, -0.02, -0.3);
+    const chest = add(torso, new THREE.CylinderGeometry(0.36, 0.27, 0.84, 6), jacketMat, 0, 0, 0);
+    chest.scale.z = 0.62;
+    add(torso, new THREE.CylinderGeometry(0.19, 0.25, 0.14, 6), trimMat, 0, 0.44, 0.02);
+    add(torso, new THREE.BoxGeometry(0.035, 0.68, 0.035), zipMat, 0, -0.02, 0.222);
+    const band = add(torso, new THREE.CylinderGeometry(0.345, 0.325, 0.1, 6), trimMat, 0, 0.17, 0);
+    band.scale.z = 0.64;
+    for (const side of [-1, 1]) {
+      add(torso, new THREE.BoxGeometry(0.06, 0.62, 0.04), packMat, side * 0.16, -0.02, 0.2, 0.06, 0, side * -0.06);
+    }
+    add(torso, new THREE.CylinderGeometry(0.23, 0.19, 0.56, 6), packMat, 0, -0.02, -0.31).scale.z = 0.6;
     this.torsoGroup = torso;
 
-    // 头颈枢轴（挂在躯干上随躯干前倾）。
+    // 头颈枢轴：椭圆形头盔 + 护目镜框/镜片/头带 + 顶部导流条 + 下巴护带。
     const head = new THREE.Group();
     head.position.set(0, 0.63, 0.16);
     torso.add(head);
-    add(head, new THREE.IcosahedronGeometry(0.31, 1), helmetMat, 0, 0, 0);
-    add(head, new THREE.BoxGeometry(0.4, 0.15, 0.1), goggleMat, 0, 0, 0.25);
-    add(head, new THREE.BoxGeometry(0.32, 0.06, 0.04), trimMat, 0, 0.23, 0.04);
+    add(head, new THREE.IcosahedronGeometry(0.31, 1), helmetMat, 0, 0, 0).scale.set(1, 0.95, 1.05);
+    add(head, new THREE.BoxGeometry(0.44, 0.18, 0.09), goggleMat, 0, 0, 0.27);
+    add(head, new THREE.BoxGeometry(0.34, 0.11, 0.04), lensMat, 0, 0, 0.335);
+    for (const side of [-1, 1]) {
+      add(head, new THREE.BoxGeometry(0.05, 0.09, 0.5), goggleMat, side * 0.29, 0, -0.02);
+    }
+    add(head, new THREE.BoxGeometry(0.16, 0.04, 0.46), trimMat, 0, 0.275, 0.02);
+    add(head, new THREE.BoxGeometry(0.26, 0.09, 0.12), goggleMat, 0, -0.24, 0.2);
     this.headGroup = head;
 
-    // 手臂：肩枢轴 + 肘枢轴（前臂、手套、雪杖挂在肘下）。
-    const armUpperGeo = new THREE.BoxGeometry(0.18, 0.46, 0.2);
-    const armLowerGeo = new THREE.BoxGeometry(0.16, 0.46, 0.18);
-    const gloveGeo = new THREE.BoxGeometry(0.2, 0.18, 0.22);
-    const poleGeo = new THREE.CylinderGeometry(0.022, 0.022, 1.25, 5);
+    // 手臂：肩枢轴 + 肘枢轴（锥形上臂/前臂、袖口、手套、带握把与圆盘的雪杖）。
+    const armUpperGeo = new THREE.CylinderGeometry(0.095, 0.08, 0.46, 6);
+    const armLowerGeo = new THREE.CylinderGeometry(0.082, 0.068, 0.46, 6);
+    const cuffGeo = new THREE.CylinderGeometry(0.09, 0.09, 0.09, 6);
+    const gloveGeo = new THREE.IcosahedronGeometry(0.12, 0);
+    const shaftGeo = new THREE.CylinderGeometry(0.018, 0.018, 1.15, 5);
+    const gripGeo = new THREE.CylinderGeometry(0.032, 0.028, 0.16, 6);
+    const basketGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.025, 6);
     const arms: THREE.Group[] = [];
     const forearms: THREE.Group[] = [];
     for (const side of [-1, 1]) {
@@ -1652,14 +1944,23 @@ export class Renderer {
       arm.position.set(side * 0.48, 0.08, 0.12);
       arm.rotation.z = side * 0.28;
       torso.add(arm);
+      add(arm, new THREE.IcosahedronGeometry(0.115, 0), jacketMat, 0, 0, 0);
       add(arm, armUpperGeo, jacketMat, 0, -0.23, 0, 0.45, 0, 0);
       const forearm = new THREE.Group();
       forearm.position.set(0, -0.46, 0.04);
       forearm.rotation.x = -0.75;
       arm.add(forearm);
       add(forearm, armLowerGeo, jacketMat, 0, -0.23, 0);
-      add(forearm, gloveGeo, gloveMat, 0, -0.5, 0);
-      add(forearm, poleGeo, poleMat, 0, -0.62, 0.06, 1.15, 0, 0);
+      add(forearm, cuffGeo, trimMat, 0, -0.43, 0);
+      const glove = add(forearm, gloveGeo, gloveMat, 0, -0.52, 0);
+      glove.scale.set(0.85, 0.75, 1);
+      const pole = new THREE.Group();
+      pole.position.set(0, -0.62, 0.06);
+      pole.rotation.x = 1.15;
+      forearm.add(pole);
+      add(pole, shaftGeo, poleMat, 0, 0, 0);
+      add(pole, gripGeo, gripMat, 0, 0.5, 0);
+      add(pole, basketGeo, gripMat, 0, -0.4, 0);
       arms.push(arm);
       forearms.push(forearm);
     }
@@ -1759,7 +2060,8 @@ export class Renderer {
 
   private updateTrail(state: SkiState, elapsed: number): void {
     const speed = Math.hypot(state.vx, state.vz);
-    const active = state.grounded && speed > 3 && Math.abs(state.edge) > 0.12;
+    // 接地且移动即留下两条连续雪痕（直滑也保留，转弯压刃时加宽）。
+    const active = state.grounded && speed > 3;
     if (!active) {
       this.trailHasLast = false;
       this.trailDistance = 0;
@@ -1855,6 +2157,38 @@ export class Renderer {
           life,
         );
       }
+      // 落地雪雾：低矮、向外扩散的短时雪雾。
+      const mist = landingMistCount(this.sprayPrevAirTime);
+      for (let i = 0; i < mist; i++) {
+        const angle = this.sprayRng() * Math.PI * 2;
+        const horizontal = 1.4 + this.sprayRng() * 2.2;
+        const up = 0.5 + this.sprayRng() * 0.8;
+        const life = 0.5 + this.sprayRng() * 0.4;
+        this.emitSpray(
+          state.x,
+          state.y + 0.08,
+          state.z,
+          Math.cos(angle) * horizontal + state.vx * 0.12,
+          up,
+          Math.sin(angle) * horizontal + state.vz * 0.12,
+          life,
+        );
+      }
+      // 向后喷射：沿雪板前进反方向喷出的雪粉束。
+      for (let i = 0; i < 8; i++) {
+        const back = 2.2 + this.sprayRng() * 2.4;
+        const lateral = (this.sprayRng() - 0.5) * 1.6;
+        const life = 0.45 + this.sprayRng() * 0.3;
+        this.emitSpray(
+          state.x - fx * 0.4 + rx * (this.sprayRng() - 0.5) * 0.5,
+          state.y + 0.12,
+          state.z - fz * 0.4 + rz * (this.sprayRng() - 0.5) * 0.5,
+          -fx * back + rx * lateral + state.vx * 0.3,
+          1.2 + this.sprayRng() * 0.9,
+          -fz * back + rz * lateral + state.vz * 0.3,
+          life,
+        );
+      }
     }
 
     if (state.grounded && speed > 4) {
@@ -1864,18 +2198,19 @@ export class Renderer {
       this.sprayAccum -= count;
       if (count > 32) count = 32;
       for (let i = 0; i < count; i++) {
+        const cone = sprayFanCone(state.edge, this.sprayRng());
         const back = -(0.4 + this.sprayRng() * 0.4);
-        const lateral = state.edge * (1.2 + this.sprayRng() * 1.2);
         const up = Math.min(3.2, 1.2 + 0.08 * speed) * (0.85 + this.sprayRng() * 0.3);
         const life = 0.35 + this.sprayRng() * 0.35;
         const offset = state.edge * 0.2;
+        // 扇形雪粉：在雪板侧后方以锥形扇面喷出，而不是固定单方向圆点。
         this.emitSpray(
           state.x - fx * 0.8 + rx * offset,
           state.y + 0.1,
           state.z - fz * 0.8 + rz * offset,
-          fx * back + rx * lateral + state.vx * 0.25,
+          fx * back + rx * (cone.lateral + cone.spread) + state.vx * 0.25,
           up,
-          fz * back + rz * lateral + state.vz * 0.25,
+          fz * back + rz * (cone.lateral + cone.spread) + state.vz * 0.25,
           life,
         );
       }
@@ -1907,6 +2242,12 @@ export class Renderer {
     for (let i = 0; i < this.snowCount; i++) {
       const flake = this.snowData[i];
       flake.y -= flake.speed * dt;
+      flake.x += flake.driftX * dt;
+      flake.z += flake.driftZ * dt;
+      if (flake.x > 50) flake.x -= 100;
+      else if (flake.x < -50) flake.x += 100;
+      if (flake.z > 50) flake.z -= 100;
+      else if (flake.z < -50) flake.z += 100;
       if (flake.y < -3) {
         flake.y += 28;
         flake.x = (this.snowRng() * 2 - 1) * 50;
@@ -2014,10 +2355,19 @@ export class Renderer {
     }
   }
 
+  /** 天空穹顶完全跟随相机；远山/地平线按比例跟随，产生相机下降/横移时的视差。 */
+  private updateBackdropParallax(): void {
+    const cam = this.camera.position;
+    this.skyDome.position.copy(cam);
+    const backdropX = cam.x * BACKDROP_PARALLAX_X;
+    const backdropY = cam.y * BACKDROP_PARALLAX_Y;
+    const backdropZ = cam.z * BACKDROP_PARALLAX_Z;
+    for (const ridge of this.ridgeMeshes) ridge.position.set(backdropX, backdropY, backdropZ);
+    this.horizonGlow.position.set(backdropX, backdropY, backdropZ);
+  }
+
   private draw(): void {
-    this.skyDome.position.copy(this.camera.position);
-    for (const ridge of this.ridgeMeshes) ridge.position.copy(this.camera.position);
-    this.horizonGlow.position.copy(this.camera.position);
+    this.updateBackdropParallax();
     if (this.composer) this.composer.render();
     else this.webgl.render(this.scene, this.camera);
   }
@@ -2166,6 +2516,57 @@ export class Renderer {
       this.camera.updateProjectionMatrix();
       this.snapCamera();
     }
+  }
+
+  /**
+   * 确定性滑行回放截图（专家意见 #5）：先按 deterministicReplayPoses 累积滑痕/喷雪，
+   * 再以同一捕获链路输出最终姿态 PNG，用于验收动态特效而非单姿态快照。
+   */
+  captureReplay(
+    state: SkiState,
+    options: { duration?: number; width?: number; height?: number; step?: number } = {},
+  ): SnowCaptureResult {
+    const poses = deterministicReplayPoses(options.duration ?? 5, options.step ?? 1 / 60);
+    if (poses.length === 0) {
+      return this.captureFrame(state, { width: options.width, height: options.height });
+    }
+    const endElapsed = Math.max(this.lastElapsed, 1);
+    const startElapsed = endElapsed - poses[poses.length - 1].t - 0.5;
+    const replayState: SkiState = { ...state };
+    this.trailHasLast = false;
+    this.trailDistance = 0;
+    let prevT = Number.NEGATIVE_INFINITY;
+    for (const pose of poses) {
+      const groundY = heightAt(pose.x, pose.z);
+      replayState.x = pose.x;
+      replayState.z = pose.z;
+      replayState.y = groundY;
+      replayState.heading = pose.heading;
+      replayState.edge = pose.edge;
+      replayState.weight = pose.weight;
+      replayState.grounded = true;
+      replayState.vx = Math.sin(pose.heading) * pose.speed;
+      replayState.vz = Math.cos(pose.heading) * pose.speed;
+      const elapsed = startElapsed + pose.t;
+      const dt = prevT === Number.NEGATIVE_INFINITY ? 1 / 60 : Math.max(1 / 240, pose.t - prevT);
+      prevT = pose.t;
+      this.updateTrail(replayState, elapsed);
+      this.updateSpray(replayState, dt);
+    }
+    this.lastElapsed = endElapsed;
+    const finalPose = poses[poses.length - 1];
+    this.snapCamera(replayState);
+    return this.captureFrame(replayState, {
+      x: finalPose.x,
+      z: finalPose.z,
+      heading: finalPose.heading,
+      edge: finalPose.edge,
+      weight: finalPose.weight,
+      grounded: true,
+      speed: finalPose.speed,
+      width: options.width,
+      height: options.height,
+    });
   }
 
   /** 基准采样：每帧同步 render 后 gl.finish()；有 EXT_disjoint_timer_query_webgl2 时附 GPU 计时。 */

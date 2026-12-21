@@ -60,6 +60,28 @@ async function main() {
       log(`${quality}/${file} ${result.width}x${result.height} z=${result.pose.z} grounded=${result.pose.grounded}`);
     }
 
+    const replayResult = await cdp.eval(
+      `typeof window.__snowCaptureReplay === "function" ? window.__snowCaptureReplay(${JSON.stringify({
+        duration: 5,
+        width: Math.round(width),
+        height: Math.round(height),
+      })}) : null`,
+    );
+    if (replayResult && typeof replayResult.png === "string" && replayResult.png.startsWith("data:image/png;base64,")) {
+      const replayBase64 = replayResult.png.slice("data:image/png;base64,".length);
+      const replayFile = "replay-carve.png";
+      writeFileSync(path.join(outDir, replayFile), Buffer.from(replayBase64, "base64"));
+      shots.push({
+        name: "replay-carve",
+        file: replayFile,
+        width: replayResult.width,
+        height: replayResult.height,
+        pose: replayResult.pose,
+        replay: true,
+      });
+      log(`${quality}/${replayFile} ${replayResult.width}x${replayResult.height} deterministic carving replay`);
+    }
+
     const telemetry = await cdp.eval(`typeof window.__snowTest === "function" ? window.__snowTest() : null`);
     const meta = {
       quality,

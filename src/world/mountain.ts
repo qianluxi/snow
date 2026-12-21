@@ -7,6 +7,8 @@ export interface Tree {
   z: number;
   scale: number;
   tone: number;
+  /** 松树轮廓变体 0–4（渲染侧使用；省略时按 tone 推导，保持旧测试字面量兼容）。 */
+  variant?: number;
 }
 
 export interface Rock {
@@ -17,6 +19,8 @@ export interface Rock {
   scale: number;
   rot: number;
   tone: number;
+  /** 岩石形状变体 0–2（渲染侧使用；省略时按 tone 推导）。 */
+  variant?: number;
 }
 
 export interface Ramp {
@@ -80,21 +84,47 @@ export function generateWorld(seed: number): World {
     const rot = rng() * Math.PI * 2;
     const scale = 0.7 + rng() * 0.9;
     const tone = rng();
+    const variant = Math.floor(rng() * 3);
     if (ramps.some((r) => Math.hypot(r.x - x, r.z - z) < r.radius + radius + 8)) continue;
-    rocks.push({ x, y: heightAt(x, z), z, radius, scale, rot, tone });
+    rocks.push({ x, y: heightAt(x, z), z, radius, scale, rot, tone, variant });
+  }
+
+  // 森林带：先在雪道两侧生成 28 个群落中心，再让大部分树围绕群落聚集，形成疏密有致的森林带。
+  const clusters: { x: number; z: number; side: number }[] = [];
+  for (let i = 0; i < 28; i++) {
+    const cz = -20 + rng() * 895;
+    const chw = corridorHalfWidth(cz);
+    const cside = rng() < 0.5 ? -1 : 1;
+    const cx = cside * (chw + 6 + rng() * 34);
+    clusters.push({ x: cx, z: cz, side: cside });
   }
 
   const trees: Tree[] = [];
   for (let i = 0; i < 190; i++) {
     const nearEdge = i < 22;
-    const z = nearEdge ? 95 + rng() * 710 : -25 + rng() * 905;
-    const hw = corridorHalfWidth(z);
-    const side = rng() < 0.5 ? -1 : 1;
-    const x = nearEdge ? side * hw * (0.86 + rng() * 0.09) : side * (hw + 2.8 + rng() * 44);
+    const clustered = !nearEdge && rng() < 0.82;
+    let z = nearEdge ? 95 + rng() * 710 : -25 + rng() * 905;
+    let side = rng() < 0.5 ? -1 : 1;
+    let x: number;
+    if (nearEdge) {
+      const hw = corridorHalfWidth(z);
+      x = side * hw * (0.86 + rng() * 0.09);
+    } else if (clustered) {
+      const cluster = clusters[Math.floor(rng() * clusters.length)];
+      z = Math.max(-25, Math.min(880, cluster.z + (rng() - 0.5) * 26));
+      side = cluster.side;
+      const hw = corridorHalfWidth(z);
+      x = cluster.x + (rng() - 0.5) * 18;
+      if (Math.abs(x) < hw + 2.8) x = side * (hw + 2.8 + rng() * 8);
+    } else {
+      const hw = corridorHalfWidth(z);
+      x = side * (hw + 2.8 + rng() * 44);
+    }
     const scale = 0.8 + rng() * 1.15;
     const tone = rng();
+    const variant = Math.floor(rng() * 5);
     if (nearEdge && ramps.some((r) => Math.hypot(r.x - x, r.z - z) < r.radius + 10)) continue;
-    trees.push({ x, y: heightAt(x, z), z, scale, tone });
+    trees.push({ x, y: heightAt(x, z), z, scale, tone, variant });
   }
 
   return { seed, trees, rocks, ramps };

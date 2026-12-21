@@ -23,10 +23,18 @@ export interface SnowTestProbe {
   bench: (frames?: number) => Promise<SnowBenchSample>;
 }
 
+export interface SnowReplayCaptureOptions {
+  duration?: number;
+  width?: number;
+  height?: number;
+  step?: number;
+}
+
 declare global {
   interface Window {
     __snowTest?: SnowTestProbe;
     __snowCapture?: (options?: SnowCaptureOptions) => SnowCaptureResult;
+    __snowCaptureReplay?: (options?: SnowReplayCaptureOptions) => SnowCaptureResult;
   }
 }
 
@@ -76,6 +84,7 @@ if (testMode) {
 }
 if (captureMode) {
   window.__snowCapture = (options?: SnowCaptureOptions) => renderer.captureFrame(state, options);
+  window.__snowCaptureReplay = (options?: SnowReplayCaptureOptions) => renderer.captureReplay(state, options);
 }
 
 const saveScope = { seed, track: TRACK_ID, tuningVersion: RULESET_VERSION };
@@ -113,6 +122,7 @@ function startRun(): void {
   phase = "playing";
   loop.setPaused(false);
   hud.hideOverlay();
+  hud.showStart();
   renderer.snapCamera(state);
 }
 
@@ -245,5 +255,6 @@ function frame(now: number): void {
 }
 
 hud.update(state, { seed, save, legacy });
+hud.showStart();
 renderer.render(renderState, 0.016, 0);
 requestAnimationFrame(frame);

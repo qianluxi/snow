@@ -32,6 +32,8 @@ export class Hud {
   private readonly airEl: HTMLElement;
   private readonly edgeFill: HTMLElement;
   private readonly weightFill: HTMLElement;
+  private readonly edgeValueEl: HTMLElement;
+  private readonly weightValueEl: HTMLElement;
   private readonly bankEl: HTMLElement;
   private readonly legacyEl: HTMLElement;
   private readonly seedEl: HTMLElement;
@@ -39,6 +41,7 @@ export class Hud {
   private readonly jumpEl: HTMLElement;
   private readonly overlayEl: HTMLElement;
   private readonly dialogEl: HTMLElement;
+  private readonly startEl: HTMLElement;
 
   private flashText = "";
   private flashUntil = 0;
@@ -63,23 +66,41 @@ export class Hud {
         <div>腾空评分 <b data-hud="score">0</b></div>
         <div>滞空 <b data-hud="air">0.0 s</b></div>
         <div>种子 <b data-hud="seed">-</b></div>
-        <div class="hud-label" style="margin-top:8px">换刃 EDGE</div>
-        <div class="hud-meter"><div class="mid"></div><div class="fill" data-hud="edge"></div></div>
-        <div class="hud-label">重心 WEIGHT</div>
-        <div class="hud-meter"><div class="mid"></div><div class="fill" data-hud="weight"></div></div>
+        <div class="hud-label" style="margin-top:8px">换刃 EDGE <span class="hud-meter-value" data-hud="edgeValue">0</span></div>
+        <div class="hud-meter"><div class="mid"></div><div class="fill pos" data-hud="edge"></div></div>
+        <div class="hud-label">重心 WEIGHT <span class="hud-meter-value" data-hud="weightValue">0</span></div>
+        <div class="hud-meter"><div class="mid"></div><div class="fill pos" data-hud="weight"></div></div>
         <div data-hud="best" style="opacity:0.85"></div>
         <div data-hud="legacy" class="hud-legacy" hidden></div>
       </div>
       <div class="hud-panel hud-toast" data-hud="toast"></div>
       <div class="hud-jump" data-hud="jump"></div>
+      <div class="hud-start" data-hud="start" hidden>
+        <svg class="hud-mountain-bg" viewBox="0 0 320 120" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 120 L0 82 L42 44 L76 70 L112 26 L150 64 L188 30 L232 74 L270 48 L320 88 L320 120 Z" fill="rgba(255,255,255,0.22)"/>
+          <path d="M0 120 L0 98 L54 68 L96 88 L140 52 L182 84 L226 60 L272 90 L320 72 L320 120 Z" fill="rgba(255,255,255,0.3)"/>
+        </svg>
+        <div class="hud-start-kicker">雪岭刻滑 · 程序化 3D 滑雪学习版</div>
+        <div class="hud-start-title">刻滑 · 换刃 · 腾空</div>
+        <div class="hud-start-sub">A/D 换刃 · W/S 重心 · C 刹车 · Space 跳跃 · Shift 加速</div>
+      </div>
       <div class="hud-panel hud-hint">
         <span class="hud-hint-desktop">
-          <kbd>A</kbd>/<kbd>D</kbd> 换刃 · <kbd>W</kbd>/<kbd>S</kbd> 重心 · <kbd>C</kbd> 刹车 ·
-          <kbd>Space</kbd> 跳跃 · <kbd>Shift</kbd> 加速 · <kbd>P</kbd> 暂停 · <kbd>R</kbd> 重开
+          <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6 L12 12 L7 18 Z"/><path d="M13 6 L18 12 L13 18 Z"/></svg></kbd><span>换刃</span></span>
+          <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 L18 11 L5 11 Z"/><path d="M12 19 L18 13 L5 13 Z"/></svg></kbd><span>重心</span></span>
+          <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/></svg></kbd><span>刹车</span></span>
+          <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 L19 14 L14 14 L14 20 L10 20 L10 14 L5 14 Z"/></svg></kbd><span>跳跃</span></span>
+          <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16 L12 8 L20 16 L17 16 L12 11.5 L7 16 Z"/></svg></kbd><span>加速</span></span>
+          <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="4" height="14" rx="1"/><rect x="13" y="5" width="4" height="14" rx="1"/></svg></kbd><span>暂停</span></span>
+          <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 A7 7 0 1 1 5 12 L8 12 L3.5 7.5 L-1 12 L2 12" transform="translate(1 0)"/></svg></kbd><span>重开</span></span>
         </span>
         <span class="hud-hint-touch">左摇杆换刃/重心 · 右下刹车/跳跃</span>
       </div>
       <div class="hud-overlay" data-hud="overlay" hidden>
+        <svg class="hud-mountain-bg hud-overlay-bg" viewBox="0 0 320 140" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 140 L0 96 L40 58 L78 84 L118 34 L156 74 L198 40 L240 86 L278 60 L320 98 L320 140 Z" fill="rgba(255,255,255,0.16)"/>
+          <path d="M0 140 L0 112 L58 82 L100 100 L146 66 L190 96 L238 72 L286 102 L320 86 L320 140 Z" fill="rgba(255,255,255,0.22)"/>
+        </svg>
         <div class="hud-panel hud-dialog" data-hud="dialog"></div>
       </div>
     `;
@@ -92,6 +113,8 @@ export class Hud {
     this.airEl = requireElement(root, '[data-hud="air"]');
     this.edgeFill = requireElement(root, '[data-hud="edge"]');
     this.weightFill = requireElement(root, '[data-hud="weight"]');
+    this.edgeValueEl = requireElement(root, '[data-hud="edgeValue"]');
+    this.weightValueEl = requireElement(root, '[data-hud="weightValue"]');
     this.bankEl = requireElement(root, '[data-hud="best"]');
     this.legacyEl = requireElement(root, '[data-hud="legacy"]');
     this.seedEl = requireElement(root, '[data-hud="seed"]');
@@ -99,6 +122,14 @@ export class Hud {
     this.jumpEl = requireElement(root, '[data-hud="jump"]');
     this.overlayEl = requireElement(root, '[data-hud="overlay"]');
     this.dialogEl = requireElement(root, '[data-hud="dialog"]');
+    this.startEl = requireElement(root, '[data-hud="start"]');
+  }
+
+  /** 开局/重开时的非阻断雪山标题横幅（不暂停滑行、不占 HUD 面板布局）。 */
+  showStart(): void {
+    this.startEl.hidden = true;
+    void this.startEl.offsetWidth;
+    this.startEl.hidden = false;
   }
 
   flash(text: string): void {
@@ -106,11 +137,15 @@ export class Hud {
     this.flashUntil = performance.now() + 2200;
   }
 
-  private setMeter(el: HTMLElement, value: number): void {
+  private setMeter(el: HTMLElement, value: number, valueEl: HTMLElement): void {
     const clamped = Math.max(-1, Math.min(1, value));
     const width = Math.abs(clamped) * 50;
     el.style.width = `${width}%`;
     el.style.left = clamped >= 0 ? "50%" : `${50 - width}%`;
+    el.classList.toggle("pos", clamped >= 0);
+    el.classList.toggle("neg", clamped < 0);
+    const text = String(Math.round(clamped * 100));
+    if (valueEl.textContent !== text) valueEl.textContent = text;
   }
 
   private updateToast(state: SkiState): void {
@@ -135,8 +170,8 @@ export class Hud {
     this.scoreEl.textContent = String(state.jumpScore);
     this.airEl.textContent = `${state.airTime.toFixed(1)} s`;
     this.seedEl.textContent = String(info.seed);
-    this.setMeter(this.edgeFill, state.edge);
-    this.setMeter(this.weightFill, state.weight);
+    this.setMeter(this.edgeFill, state.edge, this.edgeValueEl);
+    this.setMeter(this.weightFill, state.weight, this.weightValueEl);
 
     const bestTime = info.save.bestTime === null ? "--:--.-" : formatTime(info.save.bestTime);
     const bestText = `规则 v${RULESET_VERSION} · 最佳 ${bestTime} · ${info.save.bestScore} 分`;
@@ -190,8 +225,11 @@ export class Hud {
     const noteText = notes.length > 0 ? ` · ${notes.join(" / ")}` : "";
     this.dialogEl.innerHTML = `
       <h2>抵达终点</h2>
-      <div class="stat">用时 <b>${formatTime(state.time)}</b></div>
-      <div class="stat">腾空评分 <b>${state.jumpScore}</b> · 最佳滞空 <b>${state.bestAirTime.toFixed(2)} s</b></div>
+      <div class="hud-result-grid">
+        <div class="hud-result-card"><span class="hud-result-label">用时</span><b>${formatTime(state.time)}</b></div>
+        <div class="hud-result-card"><span class="hud-result-label">腾空评分</span><b>${state.jumpScore}</b></div>
+        <div class="hud-result-card"><span class="hud-result-label">最佳滞空</span><b>${state.bestAirTime.toFixed(2)} s</b></div>
+      </div>
       <div class="stat">滑行距离 <b>${distance} m</b> · 越界重置 <b>${state.resets}</b> 次</div>
       <div class="stat">${noteText ? `<b>${noteText.replace(/^ · /, "")}</b>` : "继续挑战更快与更高分"}</div>
       <div class="small">按 <b>R</b> 再来一局</div>

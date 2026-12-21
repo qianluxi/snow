@@ -19,11 +19,14 @@ export const STYLE = {
   // 地形（sRGB hex；P1 截图校准：降低雪面高光饱和、加深暗部层次）
   terrainSnowLight: "#eef6fc",
   terrainSnowShade: "#b9d5e9",
+  terrainSnowCool: "#8fb8dc",
   terrainRockTint: "#6f879f",
   // 树（sRGB hex；P1 截图校准：由原 setHSL 换算的浅色端点压深，增强雪地对比）
-  treeCanopyDark: "#4d7a5a",
+  treeCanopyDark: "#41694e",
   treeCanopyLight: "#6fa085",
+  treeCanopyDeep: "#2f533d",
   treeSnowDust: "#e8f3fb",
+  treeSnowCap: "#f4fbff",
   treeTrunk: "#58412f",
   // 岩石（sRGB hex；P1 截图校准：压深灰度以区分雪面）
   rockDark: "#7f8b99",
@@ -37,20 +40,25 @@ export const STYLE = {
   rampStripe: "#ff5a36",
   rampRail: "#7a4a1c",
   // 远景山脊 / 地平线暖光 / 雪痕（sRGB hex）
-  ridgeNear: "#8fb0cd",
-  ridgeMid: "#a4c1da",
+  ridgeNear: "#7d9fbe",
+  ridgeMid: "#98b8d4",
   ridgeFar: "#b3cfe4",
+  ridgeSnowCrest: "#edf6fd",
   horizonGlow: "#f2efe2",
-  snowTrack: "#9db9d2",
+  snowTrack: "#8fb0cc",
   // 骑手（sRGB hex）
   skierSki: "#162233",
   skierSkiTip: "#3b5a7a",
   skierJacket: "#ff5a36",
   skierJacketTrim: "#ffe3b0",
+  skierJacketZip: "#d9e4ef",
   skierPants: "#24456d",
+  skierKneePad: "#33465c",
   skierHelmet: "#ffd166",
   skierGoggle: "#1d2a3a",
+  skierGoggleLens: "#7fd8ff",
   skierPole: "#c9d3de",
+  skierPoleGrip: "#1b2838",
   skierGlove: "#1b2838",
   skierBoot: "#33465c",
   skierBackpack: "#1f3a57",
@@ -124,6 +132,8 @@ export interface WeatherTokens extends LightTokens {
   skyZenith: string;
   skyHorizon: string;
   skyNadir: string;
+  /** 雪面材质乘法色调（sRGB hex）：让不同天气下的雪面不再始终是纯白。 */
+  snowTint: string;
   snowOpacity: number;
   snowSizeScale: number;
 }
@@ -147,6 +157,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     fogColor: ENV_LIGHT_TOKENS.fogColor,
     fogNear: ENV_LIGHT_TOKENS.fogNear,
     fogFar: ENV_LIGHT_TOKENS.fogFar,
+    snowTint: "#ffffff",
     snowOpacity: 0.72,
     snowSizeScale: 1,
   },
@@ -164,6 +175,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     fogColor: "#d9c2c2",
     fogNear: 55,
     fogFar: 300,
+    snowTint: "#ffe0c7",
     snowOpacity: 0.72,
     snowSizeScale: 1,
   },
@@ -181,6 +193,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     fogColor: "#c9d9ef",
     fogNear: 55,
     fogFar: 320,
+    snowTint: "#ffe7d6",
     snowOpacity: 0.72,
     snowSizeScale: 1,
   },
@@ -198,6 +211,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     fogColor: "#cfdbe6",
     fogNear: 30,
     fogFar: 190,
+    snowTint: "#dfe7f0",
     snowOpacity: 0.95,
     snowSizeScale: 1.25,
   },

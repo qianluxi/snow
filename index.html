@@ -135,6 +135,22 @@
         width: 0;
         background: var(--accent);
         border-radius: 4px;
+        transition: left 0.08s linear, width 0.08s linear, background 0.15s linear;
+      }
+      .hud-meter .fill.pos {
+        background: linear-gradient(90deg, #59c8ff, #a7f0ff);
+      }
+      .hud-meter .fill.neg {
+        background: linear-gradient(90deg, #ffb36b, #ff7a59);
+      }
+      .hud-meter-value {
+        display: inline-block;
+        min-width: 30px;
+        margin-left: 4px;
+        font-variant-numeric: tabular-nums;
+        color: var(--accent);
+        font-weight: 700;
+        letter-spacing: 0;
       }
       .hud-hint {
         position: absolute;
@@ -170,6 +186,86 @@
         font-family: inherit;
         font-size: 12px;
       }
+      .hud-hint-desktop {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        vertical-align: middle;
+      }
+      .hint-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+      }
+      .hud-hint kbd.key-svg {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 22px;
+        padding: 0;
+        margin: 0;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.12);
+        box-shadow: 0 1px 0 rgba(255, 255, 255, 0.28) inset, 0 1px 2px rgba(0, 0, 0, 0.25);
+      }
+      .hud-hint kbd.key-svg svg {
+        width: 14px;
+        height: 14px;
+        fill: currentColor;
+        display: block;
+      }
+      .hud-start {
+        position: absolute;
+        left: 50%;
+        top: 20%;
+        transform: translateX(-50%);
+        width: min(440px, 86vw);
+        padding: 18px 22px 16px;
+        text-align: center;
+        border-radius: 16px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: linear-gradient(180deg, rgba(10, 28, 48, 0.72), rgba(10, 28, 48, 0.28));
+        overflow: hidden;
+        pointer-events: none;
+        animation: hud-start-fade 3.4s ease 1.4s forwards;
+      }
+      .hud-start[hidden] {
+        display: none;
+      }
+      .hud-start[hidden] + .hud-hint {
+        visibility: visible;
+      }
+      .hud-start-kicker {
+        position: relative;
+        font-size: 11px;
+        letter-spacing: 2px;
+        opacity: 0.78;
+        text-transform: uppercase;
+      }
+      .hud-start-title {
+        position: relative;
+        margin-top: 4px;
+        font-size: 26px;
+        font-weight: 800;
+        letter-spacing: 2px;
+        color: #f4fbff;
+      }
+      .hud-start-sub {
+        position: relative;
+        margin-top: 6px;
+        font-size: 12px;
+        opacity: 0.85;
+      }
+      @keyframes hud-start-fade {
+        from {
+          opacity: 1;
+        }
+        to {
+          opacity: 0;
+        }
+      }
       .hud-toast {
         position: absolute;
         top: 92px;
@@ -189,18 +285,62 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background: rgba(8, 18, 32, 0.42);
+        background: linear-gradient(180deg, rgba(24, 54, 90, 0.5), rgba(8, 18, 32, 0.62));
         pointer-events: none;
+        overflow: hidden;
       }
       .hud-overlay[hidden] {
         display: none;
       }
+      .hud-mountain-bg {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        width: 100%;
+        height: 62%;
+        pointer-events: none;
+      }
+      .hud-start .hud-mountain-bg {
+        height: 100%;
+        opacity: 0.9;
+      }
+      .hud-overlay-bg {
+        height: 70%;
+      }
       .hud-dialog {
+        position: relative;
+        z-index: 1;
         min-width: min(380px, 90vw);
         text-align: center;
         padding: 26px 30px;
         font-size: 14px;
         line-height: 1.7;
+      }
+      .hud-result-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        margin: 12px 0 8px;
+      }
+      .hud-result-card {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 8px 6px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.07);
+        font-size: 17px;
+      }
+      .hud-result-card b {
+        color: var(--accent);
+        font-variant-numeric: tabular-nums;
+      }
+      .hud-result-label {
+        font-size: 11px;
+        opacity: 0.75;
+        letter-spacing: 1px;
       }
       .hud-dialog h2 {
         margin: 0 0 8px;

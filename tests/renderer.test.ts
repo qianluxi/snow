@@ -1,22 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  TREE_VARIANTS,
   cameraDipForAirTime,
   cameraRollTarget,
   createTerrainHeightField,
+  deterministicReplayPoses,
+  landingMistCount,
   landingScaleForTimer,
   landingSprayCount,
   leanTarget,
   polePlantDue,
   poseTargets,
   resolveWeatherTokens,
+  ridgeHeightAt,
+  rockVariantIndex,
   sprayEmissionRate,
+  sprayFanCone,
   terrainColorFactors,
   terrainNormalBytes,
   terrainRoughnessBytes,
   trailWidthForEdge,
+  treeVariantIndex,
 } from "../src/view/renderer.ts";
 import { ENV_LIGHT_TOKENS, LOW_LIGHT_TOKENS, SKY_PRESETS, STYLE, isWeatherPreset } from "../src/style.ts";
+import { generateWorld } from "../src/world/mountain.ts";
 
 test("leanTarget：e=0 回正，e>0（右转）绕 z 轴正向旋转，e<0 反号", () => {
   assert.equal(leanTarget(0), 0);
@@ -196,4 +204,122 @@ test("天气预设：day 低/中档 token 解析正确，四组预设颜色/雾�
   assert.equal(dusk.sunIntensity, 1.7);
   const dawn = resolveWeatherTokens("dawn", "high");
   assert.equal(dawn.sunIntensity, 1.8);
+});
+
+test("远景山体剖面：多峰确定性、峰谷差明显且随峰数/层高变化", () => {
+  const spec = { minHeight: 60, maxHeight: 108, seed: 0x1a2b3c, peaks: 4 };
+  const samples: number[] = [];
+  for (let x = -900; x <= 900; x += 12) samples.push(ridgeHeightAt(x, spec));
+  assert.deepEqual(samples, samples.map((_, i) => ridgeHeightAt(-900 + i * 12, spec)));
+  let peaks = 0;
+  let valleys = 0;
+  for (let i = 1; i < samples.length - 1; i++) {
+    if (samples[i] > samples[i - 1] && samples[i] >= samples[i + 1] && samples[i] > spec.minHeight * 0.8) peaks += 1;
+    if (samples[i] < samples[i - 1] && samples[i] <= samples[i + 1] && samples[i] < spec.minHeight * 1.15) valleys += 1;
+  }
+  assert.ok(peaks >= 3, `应形成至少 3 座可辨识峰顶，实际 ${peaks}`);
+  assert.ok(valleys >= 2, `峰间应有山谷，实际 ${valleys}`);
+  const peakHeight = Math.max(...samples);
+  const valleyHeight = Math.min(...samples);
+  assert.ok(peakHeight - valleyHeight > 25, `峰谷落差应明显: peak=${peakHeight} valley=${valleyHeight}`);
+  assert.ok(Math.max(...samples) <= spec.maxHeight + 1e-9);
+  assert.ok(Math.min(...samples) >= spec.minHeight * 0.45 - 1e-9);
+  const far = { minHeight: 110, maxHeight: 195, seed: 0x3c4d5e, peaks: 5 };
+  let farMax = 0;
+  for (let x = -900; x <= 900; x += 12) farMax = Math.max(farMax, ridgeHeightAt(x, far));
+  assert.ok(farMax > Math.max(...samples), "更远层应更高，形成层叠山体");
+});
+
+test("雪面材质：压雪方向性纹理在 x 向变化强于 z 向，粗糙度仍受界", () => {
+  const size = 64;
+  const field = createTerrainHeightField(size, 0x123456);
+  let dx = 0;
+  let dy = 0;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size - 1; x++) {
+      dx += Math.abs(field[y * size + x + 1] - field[y * size + x]);
+    }
+  }
+  for (let y = 0; y < size - 1; y++) {
+    for (let x = 0; x < size; x++) {
+      dy += Math.abs(field[(y + 1) * size + x] - field[y * size + x]);
+    }
+  }
+  assert.ok(dx > dy * 1.1, `压雪条纹应主要沿 x 方向起伏: dx=${dx} dy=${dy}`);
+  const rough = terrainRoughnessBytes(size, 0x654321);
+  const row: number[] = [];
+  for (let x = 0; x < size; x++) row.push(rough[x * 4]);
+  assert.ok(new Set(row).size > 4, "粗糙度图应含压雪条纹变化而不只是常量");
+});
+
+test("树木/岩石变体：5 种松树轮廓均在共享碰撞包络内，群落变体可复现", () => {
+  assert.equal(TREE_VARIANTS.length, 5);
+  const shapes = new Set<string>();
+  let layered = 0;
+  for (const tiers of TREE_VARIANTS) {
+    assert.ok(tiers.length >= 1);
+    if (tiers.length >= 3) layered += 1;
+    for (const tier of tiers) {
+      assert.ok(tier.radius <= 1.35 + 1e-9, `树冠半径 ${tier.radius} 超出碰撞包络`);
+      assert.ok(tier.base >= 1.0 - 1e-9, `树冠底 ${tier.base} 低于碰撞包络底`);
+      assert.ok(tier.base + tier.height <= 4.4 + 1e-9, `树冠顶 ${tier.base + tier.height} 超出碰撞包络顶`);
+    }
+    shapes.add(JSON.stringify(tiers));
+  }
+  assert.equal(shapes.size, 5, "5 种松树轮廓应互不相同");
+  assert.ok(layered >= 3, "至少 3 种松树具有分层树冠");
+  for (const variant of [-1, 0, 4, 9, 5.7]) {
+    const index = treeVariantIndex({ variant, tone: 0 });
+    assert.ok(index >= 0 && index < TREE_VARIANTS.length);
+  }
+  assert.equal(rockVariantIndex({ variant: 2, tone: 0 }), 2);
+  assert.equal(rockVariantIndex({ tone: 0.99 }), 2);
+
+  const world = generateWorld(20261219);
+  const treeVariants = new Set(world.trees.map((tree) => tree.variant));
+  const rockVariants = new Set(world.rocks.map((rock) => rock.variant));
+  assert.equal(treeVariants.size, 5, "世界布置应覆盖 5 种松树轮廓");
+  assert.equal(rockVariants.size, 3, "世界布置应覆盖 3 种岩石形状");
+  for (const tree of world.trees) {
+    const variant = treeVariantIndex(tree);
+    const top = Math.max(...TREE_VARIANTS[variant].map((tier) => tier.base + tier.height));
+    assert.ok(top <= 4.4 + 1e-9, "世界树木变体不应超出碰撞树冠高度");
+  }
+});
+
+test("确定性滑行回放轨迹：连续换刃转弯、单调前进、滑痕可累积", () => {
+  const a = deterministicReplayPoses(4, 1 / 60);
+  const b = deterministicReplayPoses(4, 1 / 60);
+  assert.deepEqual(a, b);
+  assert.ok(a.length > 200);
+  assert.ok(a.every((pose) => pose.grounded && Number.isFinite(pose.x + pose.z + pose.heading + pose.edge)));
+  for (let i = 1; i < a.length; i++) {
+    assert.ok(a[i].z > a[i - 1].z, "回放轨迹应沿下坡方向持续前进");
+    assert.ok(a[i].speed >= 10 && a[i].speed <= 20);
+  }
+  assert.ok(Math.min(...a.map((p) => p.x)) < -2, "应有左转刻滑段");
+  assert.ok(Math.max(...a.map((p) => p.x)) > 2, "应有右转刻滑段");
+  assert.ok(a.some((p) => p.edge > 0.5) && a.some((p) => p.edge < -0.5), "edge 应覆盖左右两侧");
+});
+
+test("特效增强：落地雪雾粒数、刻滑扇形喷雪参数与天气雪面色调", () => {
+  assert.equal(landingMistCount(0), 4);
+  assert.equal(landingMistCount(10), 10);
+  assert.ok(landingMistCount(0.5) >= 4 && landingMistCount(0.5) <= 10);
+  for (let r = 0; r < 1; r += 0.2) {
+    const right = sprayFanCone(1, r);
+    const left = sprayFanCone(-1, r);
+    assert.ok(right.lateral > 0 && left.lateral < 0);
+    assert.ok(Math.abs(right.spread) <= 0.8 + 1e-9);
+    assert.ok(Math.abs(left.lateral + right.lateral) < 1e-12, "左右扇形应反对称");
+    const center = sprayFanCone(0, r);
+    assert.equal(center.lateral, 0);
+  }
+  const hex = /^#[0-9a-f]{6}$/i;
+  for (const preset of ["day", "dusk", "dawn", "snow"] as const) {
+    assert.match(SKY_PRESETS[preset].snowTint, hex, `${preset}.snowTint 应为 sRGB hex`);
+  }
+  assert.notEqual(SKY_PRESETS.day.snowTint, SKY_PRESETS.dusk.snowTint);
+  assert.notEqual(SKY_PRESETS.day.snowTint, SKY_PRESETS.snow.snowTint);
+  assert.equal(resolveWeatherTokens("day", "low").snowTint, SKY_PRESETS.day.snowTint);
 });
