@@ -815,6 +815,7 @@ function lerpWeather(from: WeatherTokens, to: WeatherTokens, t: number, out: Wea
   out.snowTint = `#${new THREE.Color(from.snowTint).lerp(new THREE.Color(to.snowTint), t).getHexString()}`;
   out.snowOpacity = lerp(from.snowOpacity, to.snowOpacity, t);
   out.snowSizeScale = lerp(from.snowSizeScale, to.snowSizeScale, t);
+  out.snowDensity = lerp(from.snowDensity, to.snowDensity, t);
 }
 
 export interface SnowRendererStats {
@@ -1162,6 +1163,7 @@ export class Renderer {
     const snowStreaks = new Float32Array(this.snowCount);
     const snowAngles = new Float32Array(this.snowCount);
     const snowStretches = new Float32Array(this.snowCount);
+    const snowRanks = new Float32Array(this.snowCount);
     for (let i = 0; i < this.snowCount; i++) {
       const driftAngle = this.snowRng() * Math.PI * 2;
       const driftSpeed = 0.2 + this.snowRng() * 0.9;
@@ -1194,6 +1196,7 @@ export class Renderer {
       snowStreaks[i] = flake.streak;
       snowAngles[i] = flake.streakAngle;
       snowStretches[i] = flake.streakStretch;
+      snowRanks[i] = (i + 0.5) / this.snowCount;
     }
     const snowGeo = new THREE.BufferGeometry();
     snowGeo.setAttribute("position", new THREE.BufferAttribute(this.snowPositions, 3));
@@ -1202,12 +1205,14 @@ export class Renderer {
     snowGeo.setAttribute("aStreak", new THREE.BufferAttribute(snowStreaks, 1));
     snowGeo.setAttribute("aAngle", new THREE.BufferAttribute(snowAngles, 1));
     snowGeo.setAttribute("aStretch", new THREE.BufferAttribute(snowStretches, 1));
+    snowGeo.setAttribute("aRank", new THREE.BufferAttribute(snowRanks, 1));
     this.snowMaterial = new THREE.ShaderMaterial({
       uniforms: {
         uColor: { value: new THREE.Color(STYLE.snowflake) },
         uOpacity: { value: SNOW_OPACITY },
         uSize: { value: this.profile.snowSize },
         uScale: { value: window.innerHeight * 0.5 * this.effectivePixelRatio() },
+        uDensity: { value: this.weatherCurrent.snowDensity },
       },
       vertexShader: `
         attribute float aSize;
@@ -1215,21 +1220,25 @@ export class Renderer {
         attribute float aStreak;
         attribute float aAngle;
         attribute float aStretch;
+        attribute float aRank;
         uniform float uSize;
         uniform float uScale;
+        uniform float uDensity;
         varying float vOpacity;
         varying float vStreak;
         varying float vAngle;
         void main() {
-          vOpacity = aOpacity;
+          // aRank∈(0,1) 与天气密度比较：暴雪保留全部雪粒，晴天隐藏部分雪粒。
+          float visible = step(aRank, uDensity);
+          vOpacity = aOpacity * visible;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           gl_Position = projectionMatrix * mv;
           // 只有靠近相机的雪花才拉成短线状，远景仍保持圆点。
           float nearCamera = step(-mv.z, 16.0);
-          vStreak = aStreak * nearCamera;
+          vStreak = aStreak * nearCamera * visible;
           vAngle = aAngle * nearCamera;
           float stretch = mix(1.0, aStretch, step(0.5, vStreak));
-          gl_PointSize = uSize * aSize * stretch * (uScale / max(1.0, -mv.z));
+          gl_PointSize = uSize * aSize * stretch * (uScale / max(1.0, -mv.z)) * visible;
         }
       `,
       fragmentShader: `
@@ -1508,6 +1517,7 @@ export class Renderer {
     }
     this.snowMaterial.uniforms.uOpacity.value = tokens.snowOpacity;
     this.snowMaterial.uniforms.uSize.value = this.profile.snowSize * tokens.snowSizeScale;
+    this.snowMaterial.uniforms.uDensity.value = tokens.snowDensity;
   }
 
   private updateWeather(dt: number): void {

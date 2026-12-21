@@ -269,6 +269,7 @@ test("天气预设：day 低/中档 token 解析正确，四组预设颜色/雾�
     assert.ok(tokens.fogNear > 0 && tokens.fogFar > tokens.fogNear);
     assert.ok(tokens.snowOpacity > 0 && tokens.snowOpacity <= 1);
     assert.ok(tokens.snowSizeScale > 0);
+    assert.ok(tokens.snowDensity > 0 && tokens.snowDensity <= 1, `${preset}.snowDensity 应在 (0,1]`);
   }
 
   const dayLow = resolveWeatherTokens("day", "low");
@@ -294,6 +295,18 @@ test("天气预设：day 低/中档 token 解析正确，四组预设颜色/雾�
   assert.equal(dusk.sunIntensity, 1.7);
   const dawn = resolveWeatherTokens("dawn", "high");
   assert.equal(dawn.sunIntensity, 1.8);
+});
+
+test("暴雪天气雪粒密度：暴雪最密、晴天最稀疏且各预设不同", () => {
+  const day = resolveWeatherTokens("day", "med");
+  const dusk = resolveWeatherTokens("dusk", "high");
+  const dawn = resolveWeatherTokens("dawn", "high");
+  const snow = resolveWeatherTokens("snow", "high");
+  assert.ok(snow.snowDensity > day.snowDensity, "暴雪雪粒密度应高于晴天");
+  assert.ok(snow.snowDensity > dusk.snowDensity && snow.snowDensity > dawn.snowDensity);
+  assert.equal(snow.snowDensity, 1, "暴雪应保留全部雪粒");
+  assert.ok(day.snowDensity >= 0.5 && day.snowDensity < 1);
+  assert.notEqual(resolveWeatherTokens("day", "low").snowDensity, undefined);
 });
 
 test("远景山体剖面：多峰确定性、峰谷差明显且随峰数/层高变化", () => {

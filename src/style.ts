@@ -136,6 +136,8 @@ export interface WeatherTokens extends LightTokens {
   snowTint: string;
   snowOpacity: number;
   snowSizeScale: number;
+  /** 可见雪粒比例（0–1，专家意见 #6：暴雪更密集，晴天更稀疏）。 */
+  snowDensity: number;
 }
 
 /**
@@ -160,6 +162,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     snowTint: "#ffffff",
     snowOpacity: 0.72,
     snowSizeScale: 1,
+    snowDensity: 0.72,
   },
   dusk: {
     skyZenith: "#35578c",
@@ -178,6 +181,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     snowTint: "#ffe0c7",
     snowOpacity: 0.72,
     snowSizeScale: 1,
+    snowDensity: 0.8,
   },
   dawn: {
     skyZenith: "#5d86b8",
@@ -196,6 +200,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     snowTint: "#ffe7d6",
     snowOpacity: 0.72,
     snowSizeScale: 1,
+    snowDensity: 0.84,
   },
   snow: {
     skyZenith: "#7f98b2",
@@ -214,6 +219,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     snowTint: "#dfe7f0",
     snowOpacity: 0.95,
     snowSizeScale: 1.25,
+    snowDensity: 1,
   },
 };
 
