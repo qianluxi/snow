@@ -491,6 +491,12 @@ export function trailWidthForEdge(edge: number): number {
   return 0.1 + 0.14 * Math.abs(clamp(edge, -1, 1));
 }
 
+/** 纯函数：雪痕可见强度（0.55–1），直滑较淡、压刃转弯更清晰（专家意见 #5：转弯时尤其明显）。 */
+export function trailVisibilityForEdge(edge: number): number {
+  const e = Math.abs(clamp(Number.isFinite(edge) ? edge : 0, -1, 1));
+  return 0.55 + 0.45 * e;
+}
+
 /** 纯函数：喷雪发射率（粒/秒），上限 150（P1-2）。 */
 export function sprayEmissionRate(speed: number, edge: number, weight: number): number {
   const safeSpeed = Math.max(0, Number.isFinite(speed) ? speed : 0);
@@ -1096,6 +1102,7 @@ export class Renderer {
 
   private readonly trailMesh: THREE.InstancedMesh;
   private readonly trailBirth = new Float32Array(TRAIL_CAPACITY).fill(Number.NEGATIVE_INFINITY);
+  private readonly trailStrength = new Float32Array(TRAIL_CAPACITY).fill(1);
   private readonly trailDummy = new THREE.Object3D();
   private readonly trailColor = new THREE.Color();
   private readonly trailTrackColor = new THREE.Color(STYLE.snowTrack);
@@ -1570,6 +1577,7 @@ export class Renderer {
     dummy.updateMatrix();
     for (let i = 0; i < TRAIL_CAPACITY; i++) {
       this.trailBirth[i] = Number.NEGATIVE_INFINITY;
+      this.trailStrength[i] = 1;
       this.trailMesh.setMatrixAt(i, dummy.matrix);
       this.trailMesh.setColorAt(i, this.trailTrackColor);
     }
@@ -2788,6 +2796,7 @@ export class Renderer {
       this.trailMesh.setMatrixAt(index, dummy.matrix);
       this.trailMesh.setColorAt(index, this.trailTrackColor);
       this.trailBirth[index] = elapsed;
+      this.trailStrength[index] = trailVisibilityForEdge(state.edge);
     }
   }
 
@@ -2833,7 +2842,9 @@ export class Renderer {
         continue;
       }
       const fade = clamp((age - (TRAIL_LIFETIME - TRAIL_FADE_TIME)) / TRAIL_FADE_TIME, 0, 1);
-      this.trailColor.copy(this.trailTrackColor).lerp(this.trailSnowColor, fade);
+      // 压刃越深强度越高（直滑较淡、刻滑更清晰），并随寿命在最后 2 秒渐变回雪色。
+      const effectiveFade = clamp(1 - (1 - fade) * this.trailStrength[i], 0, 1);
+      this.trailColor.copy(this.trailTrackColor).lerp(this.trailSnowColor, effectiveFade);
       this.trailMesh.setColorAt(i, this.trailColor);
       dirty = true;
     }

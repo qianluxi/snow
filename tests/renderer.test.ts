@@ -42,6 +42,7 @@ import {
   terrainNormalBytes,
   terrainRoughnessBytes,
   terrainSastrugiHeight,
+  trailVisibilityForEdge,
   trailWidthForEdge,
   treeCorridorDistance,
   treeLodSpecs,
@@ -90,6 +91,17 @@ test("poseTargets：直立/压刃/重心/腾空姿态参数符合方案", () => 
   assert.ok(Math.abs(air.scaleY - 1.03) < 1e-12);
   assert.ok(Math.abs(air.pitch + 0.15) < 1e-12);
   assert.ok(Math.abs(air.torsoPitch + 0.25) < 1e-12);
+});
+
+test("雪痕压刃可见度：直滑较淡、左右满压刃最清晰且越界/非有限输入安全", () => {
+  assert.ok(Math.abs(trailVisibilityForEdge(0) - 0.55) < 1e-12);
+  assert.equal(trailVisibilityForEdge(1), 1);
+  assert.equal(trailVisibilityForEdge(-1), 1);
+  assert.equal(trailVisibilityForEdge(1), trailVisibilityForEdge(-1), "左右压刃可见度应对称");
+  assert.ok(trailVisibilityForEdge(0.5) > trailVisibilityForEdge(0.2));
+  assert.ok(trailVisibilityForEdge(0.2) > trailVisibilityForEdge(0));
+  assert.equal(trailVisibilityForEdge(9), 1, "超界夹取");
+  assert.equal(trailVisibilityForEdge(Number.NaN), 0.55, "非有限输入按 0 处理");
 });
 
 test("雪杖植杖手侧：右转收刃植左杖、左转收刃植右杖且非法输入安全", () => {
