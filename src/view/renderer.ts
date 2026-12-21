@@ -110,14 +110,19 @@ interface SprayParticle {
   vz: number;
   life: number;
   maxLife: number;
+  scale: number;
 }
 
-/** 纯函数：喷雪粒子视觉参数——随寿命衰减缩小并变淡，形成雪粉而非固定大小白点。 */
-export function sprayVisual(life: number, maxLife: number): { size: number; opacity: number } {
+/**
+ * 纯函数：喷雪粒子视觉参数——随寿命衰减缩小并变淡，形成雪粉而非固定大小白点。
+ * scale 用于区分雪雾（大团）、后喷（中）、刻滑扇形（细粉），夹取到 0.4–2。
+ */
+export function sprayVisual(life: number, maxLife: number, scale = 1): { size: number; opacity: number } {
   const max = Number.isFinite(maxLife) && maxLife > 0 ? maxLife : 1;
   const remaining = Number.isFinite(life) ? clamp(life, 0, max) : 0;
   const t = remaining / max;
-  return { size: 0.12 + 0.28 * t, opacity: 0.18 + 0.72 * t };
+  const base = clamp(Number.isFinite(scale) ? scale : 1, 0.4, 2);
+  return { size: (0.12 + 0.28 * t) * base, opacity: 0.18 + 0.72 * t };
 }
 
 interface RidgeSpec {
@@ -1364,7 +1369,7 @@ export class Renderer {
     this.sprayOpacities = new Float32Array(SPRAY_CAPACITY);
     for (let i = 0; i < SPRAY_CAPACITY; i++) {
       this.sprayPositions[i * 3 + 1] = -9999;
-      this.sprayData.push({ vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
+      this.sprayData.push({ vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, scale: 1 });
     }
     const sprayGeo = new THREE.BufferGeometry();
     sprayGeo.setAttribute("position", new THREE.BufferAttribute(this.sprayPositions, 3));
@@ -1519,6 +1524,7 @@ export class Renderer {
       particle.vz = 0;
       particle.life = 0;
       particle.maxLife = 1;
+      particle.scale = 1;
     }
     this.spraySizes.fill(0);
     this.sprayOpacities.fill(0);
@@ -2769,6 +2775,7 @@ export class Renderer {
     vy: number,
     vz: number,
     life: number,
+    scale = 1,
   ): void {
     const index = this.sprayCursor;
     this.sprayCursor = (this.sprayCursor + 1) % SPRAY_CAPACITY;
@@ -2781,6 +2788,7 @@ export class Renderer {
     particle.vz = vz;
     particle.life = life;
     particle.maxLife = life;
+    particle.scale = Number.isFinite(scale) ? scale : 1;
   }
 
   private updateSpray(state: SkiState, dt: number): void {
@@ -2824,6 +2832,7 @@ export class Renderer {
           up,
           Math.sin(angle) * horizontal + state.vz * 0.12,
           life,
+          1.45,
         );
       }
       // 向后喷射：沿雪板前进反方向喷出的雪粉束，数量/速度/扇宽随滞空与落地速度增强。
@@ -2839,6 +2848,7 @@ export class Renderer {
           1.2 + this.sprayRng() * 0.9,
           -fz * back + rz * lateral + state.vz * 0.3,
           life,
+          0.9,
         );
       }
     }
@@ -2866,6 +2876,7 @@ export class Renderer {
           up,
           fz * back + rz * (cone.lateral + cone.spread) + state.vz * 0.25,
           life,
+          0.78,
         );
       }
     } else {
@@ -2893,7 +2904,7 @@ export class Renderer {
       positions[i * 3] += particle.vx * dt;
       positions[i * 3 + 1] += particle.vy * dt;
       positions[i * 3 + 2] += particle.vz * dt;
-      const visual = sprayVisual(particle.life, particle.maxLife);
+      const visual = sprayVisual(particle.life, particle.maxLife, particle.scale);
       sizes[i] = visual.size;
       opacities[i] = visual.opacity;
     }

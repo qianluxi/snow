@@ -608,6 +608,17 @@ test("喷雪粒子雪粉视觉：随寿命衰减缩小变淡，非有限输入�
   assert.equal(sprayVisual(5, 1).opacity, full.opacity, "超出 maxLife 应夹取");
 });
 
+test("喷雪路径粒径缩放：雪雾大于扇形细粉，scale 夹取且非法值回落", () => {
+  const fan = sprayVisual(1, 1, 0.78);
+  const burst = sprayVisual(1, 1, 1);
+  const mist = sprayVisual(1, 1, 1.45);
+  assert.ok(mist.size > burst.size && burst.size > fan.size, "雪雾粒径应大于刻滑雪粉");
+  assert.equal(mist.opacity, burst.opacity, "缩放不应改变透明度曲线");
+  assert.equal(sprayVisual(1, 1, Number.NaN).size, burst.size, "非法 scale 应按 1 处理");
+  assert.equal(sprayVisual(1, 1, 99).size, sprayVisual(1, 1, 2).size, "scale 上限夹取到 2");
+  assert.equal(sprayVisual(1, 1, 0.01).size, sprayVisual(1, 1, 0.4).size, "scale 下限夹取到 0.4");
+});
+
 test("刻滑喷雪扇形：同一 r 下左右严格镜像对称，r 独立驱动 ±0.8 扇面", () => {
   for (let r = 0; r <= 1; r += 0.25) {
     const right = sprayFanCone(1, r);
