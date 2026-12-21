@@ -27,6 +27,7 @@ import {
   sprayFanCone,
   sprayTailOffset,
   sprayTailSide,
+  sprayVisual,
   terrainColorFactors,
   terrainGroomedHeight,
   terrainNormalBytes,
@@ -505,6 +506,19 @@ test("HUD 动态仪表映射：换刃/重心数值、左右填充位置与正负
   assert.deepEqual(meterVisual(-9), meterVisual(-1), "超界应夹取到 -1");
   assert.deepEqual(meterVisual(Number.NaN), meterVisual(0), "非有限值应按 0 处理");
   assert.deepEqual(meterVisual(Number.POSITIVE_INFINITY), meterVisual(0));
+});
+
+test("喷雪粒子雪粉视觉：随寿命衰减缩小变淡，非有限输入安全", () => {
+  const full = sprayVisual(1, 1);
+  const mid = sprayVisual(0.5, 1);
+  const low = sprayVisual(0.01, 1);
+  const dead = sprayVisual(0, 1);
+  assert.ok(full.size > mid.size && mid.size > low.size && low.size >= dead.size, "粒子应随寿命缩小");
+  assert.ok(full.opacity > mid.opacity && mid.opacity > low.opacity && low.opacity >= dead.opacity, "粒子应随寿命变淡");
+  assert.ok(full.size <= 0.4 + 1e-12 && full.opacity <= 0.9 + 1e-12);
+  assert.deepEqual(sprayVisual(0.5, 0), sprayVisual(0.5, 1), "非法 maxLife 按 1 处理");
+  assert.deepEqual(sprayVisual(Number.NaN, 1), dead);
+  assert.equal(sprayVisual(5, 1).opacity, full.opacity, "超出 maxLife 应夹取");
 });
 
 test("刻滑喷雪扇形：同一 r 下左右严格镜像对称，r 独立驱动 ±0.8 扇面", () => {

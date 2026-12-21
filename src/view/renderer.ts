@@ -112,6 +112,14 @@ interface SprayParticle {
   maxLife: number;
 }
 
+/** 纯函数：喷雪粒子视觉参数——随寿命衰减缩小并变淡，形成雪粉而非固定大小白点。 */
+export function sprayVisual(life: number, maxLife: number): { size: number; opacity: number } {
+  const max = Number.isFinite(maxLife) && maxLife > 0 ? maxLife : 1;
+  const remaining = Number.isFinite(life) ? clamp(life, 0, max) : 0;
+  const t = remaining / max;
+  return { size: 0.12 + 0.28 * t, opacity: 0.18 + 0.72 * t };
+}
+
 interface RidgeSpec {
   z: number;
   minHeight: number;
@@ -286,28 +294,6 @@ function readContextRendererInfo(gl: WebGLRenderingContext | WebGL2RenderingCont
     const ext = gl.getExtension("WEBGL_debug_renderer_info");
     const raw = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
     return typeof raw === "string" ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-function createFlakeTexture(): THREE.CanvasTexture | null {
-  try {
-    if (typeof document === "undefined") return null;
-    const canvas = document.createElement("canvas");
-    canvas.width = 32;
-    canvas.height = 32;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    const gradient = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
-    gradient.addColorStop(0, "rgba(255,255,255,1)");
-    gradient.addColorStop(0.45, "rgba(255,255,255,0.85)");
-    gradient.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, 32, 32);
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    return texture;
   } catch {
     return null;
   }
@@ -967,6 +953,9 @@ export class Renderer {
 
   private readonly spray: THREE.Points;
   private sprayPositions!: Float32Array;
+  private spraySizes!: Float32Array;
+  private sprayOpacities!: Float32Array;
+  private sprayMaterial!: THREE.ShaderMaterial;
   private readonly sprayData: SprayParticle[] = [];
   private sprayRng: () => number;
   private sprayCursor = 0;
@@ -1032,6 +1021,9 @@ export class Renderer {
     if (this.composer) this.composer.setPixelRatio(ratio);
     if (this.snowMaterial) {
       this.snowMaterial.uniforms.uScale.value = window.innerHeight * 0.5 * ratio;
+    }
+    if (this.sprayMaterial) {
+      this.sprayMaterial.uniforms.uScale.value = window.innerHeight * 0.5 * ratio;
     }
   }
 
@@ -1210,7 +1202,6 @@ export class Renderer {
     snowGeo.setAttribute("aStreak", new THREE.BufferAttribute(snowStreaks, 1));
     snowGeo.setAttribute("aAngle", new THREE.BufferAttribute(snowAngles, 1));
     snowGeo.setAttribute("aStretch", new THREE.BufferAttribute(snowStretches, 1));
-    const flakeTexture = createFlakeTexture();
     this.snowMaterial = new THREE.ShaderMaterial({
       uniforms: {
         uColor: { value: new THREE.Color(STYLE.snowflake) },
@@ -1274,23 +1265,48 @@ export class Renderer {
 
     this.sprayRng = mulberry32(SPRAY_RNG_SEED);
     this.sprayPositions = new Float32Array(SPRAY_CAPACITY * 3);
+    this.spraySizes = new Float32Array(SPRAY_CAPACITY);
+    this.sprayOpacities = new Float32Array(SPRAY_CAPACITY);
     for (let i = 0; i < SPRAY_CAPACITY; i++) {
       this.sprayPositions[i * 3 + 1] = -9999;
       this.sprayData.push({ vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
     }
     const sprayGeo = new THREE.BufferGeometry();
     sprayGeo.setAttribute("position", new THREE.BufferAttribute(this.sprayPositions, 3));
-    const sprayMat = new THREE.PointsMaterial({
-      color: new THREE.Color(STYLE.snowflake),
-      map: flakeTexture ?? undefined,
-      size: 0.18,
+    sprayGeo.setAttribute("aSize", new THREE.BufferAttribute(this.spraySizes, 1));
+    sprayGeo.setAttribute("aOpacity", new THREE.BufferAttribute(this.sprayOpacities, 1));
+    this.sprayMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(STYLE.snowflake) },
+        uScale: { value: window.innerHeight * 0.5 * this.effectivePixelRatio() },
+      },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aOpacity;
+        uniform float uScale;
+        varying float vOpacity;
+        void main() {
+          vOpacity = aOpacity;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = aSize * uScale / max(1.0, -mv.z);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        varying float vOpacity;
+        void main() {
+          vec2 pc = gl_PointCoord - 0.5;
+          // 柔和雪粉：中心亮、边缘羽化，随寿命衰减，不再是硬边圆点。
+          float alpha = smoothstep(0.5, 0.08, length(pc)) * vOpacity;
+          if (alpha < 0.01) discard;
+          gl_FragColor = vec4(uColor, alpha);
+        }
+      `,
       transparent: true,
-      opacity: 0.9,
       depthWrite: false,
-      sizeAttenuation: true,
-      alphaTest: flakeTexture ? 0.02 : 0,
     });
-    this.spray = new THREE.Points(sprayGeo, sprayMat);
+    this.spray = new THREE.Points(sprayGeo, this.sprayMaterial);
     this.spray.frustumCulled = false;
     this.scene.add(this.spray);
 
@@ -1409,8 +1425,14 @@ export class Renderer {
       particle.life = 0;
       particle.maxLife = 1;
     }
+    this.spraySizes.fill(0);
+    this.sprayOpacities.fill(0);
     const attr = this.spray.geometry.getAttribute("position") as THREE.BufferAttribute;
     attr.needsUpdate = true;
+    const sizeAttr = this.spray.geometry.getAttribute("aSize") as THREE.BufferAttribute;
+    sizeAttr.needsUpdate = true;
+    const opacityAttr = this.spray.geometry.getAttribute("aOpacity") as THREE.BufferAttribute;
+    opacityAttr.needsUpdate = true;
   }
 
   /** 快照前同步相机/骑手/特效的瞬时状态，避免 __snowCapture 带入历史姿态。 */
@@ -2730,21 +2752,36 @@ export class Renderer {
     }
 
     const positions = this.sprayPositions;
+    const sizes = this.spraySizes;
+    const opacities = this.sprayOpacities;
     for (let i = 0; i < SPRAY_CAPACITY; i++) {
       const particle = this.sprayData[i];
-      if (particle.life <= 0) continue;
+      if (particle.life <= 0) {
+        sizes[i] = 0;
+        opacities[i] = 0;
+        continue;
+      }
       particle.life -= dt;
       if (particle.life <= 0) {
         positions[i * 3 + 1] = -9999;
+        sizes[i] = 0;
+        opacities[i] = 0;
         continue;
       }
       particle.vy -= SPRAY_GRAVITY * dt;
       positions[i * 3] += particle.vx * dt;
       positions[i * 3 + 1] += particle.vy * dt;
       positions[i * 3 + 2] += particle.vz * dt;
+      const visual = sprayVisual(particle.life, particle.maxLife);
+      sizes[i] = visual.size;
+      opacities[i] = visual.opacity;
     }
     const attr = this.spray.geometry.getAttribute("position") as THREE.BufferAttribute;
     attr.needsUpdate = true;
+    const sizeAttr = this.spray.geometry.getAttribute("aSize") as THREE.BufferAttribute;
+    sizeAttr.needsUpdate = true;
+    const opacityAttr = this.spray.geometry.getAttribute("aOpacity") as THREE.BufferAttribute;
+    opacityAttr.needsUpdate = true;
     this.sprayPrevAirTime = state.airTime;
   }
 
