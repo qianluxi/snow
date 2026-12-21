@@ -1,0 +1,326 @@
+# 画面改进方案：B 站 hemu-ski 风格学习（仅方案，不落码）
+
+> 文档日期：2026-12-21
+> 状态：**方案文档**。本次只新增本文件，未改动任何游戏源码、资源、配置或测试。
+> 适用仓库：`F:\PyProjects\race\snow`
+> 说明：任务方案里“pygame / canvas 2D / sprite 帧动画”的示例假设**不适用于本仓库**；实测技术栈为 **Vite + TypeScript + Three.js（WebGL）**，详见第 1 节。
+
+---
+
+## 0. 参考来源与可信度声明
+
+本次通过 `webfetch` 访问 B 站 hemu-ski 页面时，只返回了页面标题「禾木滑雪模拟器」，**没有可用的视觉内容（截图、配色、模型、粒子、UI 样式均不可见）**。因此：
+
+| 标记 | 含义 | 本文用法 |
+|---|---|---|
+| **实证转引** | 来自本仓库 `docs/reference-notes.md` 已记录的官方 iframe 静态 DOM 文案（功能/文案层面，非本次直接观察，且不含视觉参数） | 只用于“功能方向可借鉴”，不写成视觉事实 |
+| **通用惯例推断** | 依据低多边形/扁平风滑雪小游戏的通用做法归纳（**未实地观察该页视觉**） | 所有具体色值、数量、速度均为**本方案建议值**，不是原页实测值 |
+| **本仓库事实** | 本次实际读取源码/执行命令得到的证据 | 问题清单与现状的依据 |
+
+**不会编造**：原页面的具体配色、角色造型、粒子数量、山体样式、镜头参数。方案中所有数值均标注为“建议/起调值”，实施时以本仓库截图对比为准。
+
+---
+
+## 1. 现状盘点（本次实际检查）
+
+### 1.1 仓库状态与检查命令
+
+| 检查 | 命令/方式 | 结果 |
+|---|---|---|
+| 项目结构 | `Get-ChildItem -Recurse -File` | 单页 Vite 应用：`src/`、`scripts/`、`tests/`、`docs/`、`baselines/`、`dist/`、`node_modules/`；根目录有 `index.html`、`package.json`、`vite.config.ts`、`README.md` 等 |
+| Git 状态 | `git status --porcelain` / `git log --oneline -5` | `fatal: not a git repository (or any of the parent directories): .git`；**本目录不是 git 仓库**，无法用 `git status` 作为改动判据 |
+| 内容搜索 | 内置 Grep 工具（`rg` 命令在本机不可用） | 见下文各项证据 |
+| 外部参考 | `webfetch` 页面标题 | 仅返回「禾木滑雪模拟器」，无视觉信息 |
+| 运行/浏览器 | **未执行** | 按约束未启动 dev server、浏览器、截图或任何常驻进程 |
+
+### 1.2 技术栈与入口
+
+- 依赖：`three ^0.180.0`、`vite ^7.0.0`、`typescript ^5.9.0`（`package.json:18-25`）。脚本有 `dev/build/preview/typecheck/test/smoke/smoke:high/capture/bench`（`package.json:7-16`）。
+- 入口：`index.html:343-345` 挂载 `#app` 与 `#hud-root`，加载 `src/main.ts`；Vite 配置 `base: "./"`、`127.0.0.1:5173`（`vite.config.ts:3-11`）。
+- `src/main.ts:59-61` 创建世界、`Renderer`、`Hud`、`TouchControls`；渲染循环在 `src/main.ts:130-191`，`renderer.render(state, dt, now / 1000)` 位于 `src/main.ts:189`。
+- 项目自述定位为“本地可运行的低多边形 3D 滑雪小游戏”，且不加载任何外部模型/贴图/字体/音频（`README.md:3`、`README.md:163-166`）。
+
+### 1.3 渲染管线一览（代码事实）
+
+| 环节 | 当前实现 | 证据 |
+|---|---|---|
+| 渲染器 | `WebGLRenderer({ antialias: !profile.postprocess })`，sRGB 输出、`NeutralToneMapping`、曝光 1.0 | `src/view/renderer.ts:240-245`、`src/style.ts:111-113` |
+| 画质档 | low / med / high 三档；DPR 上限 1/2/2；low 无阴影、无 PMREM、无后处理；med 无后处理；high 有 composer；粗指针或短边 <720 默认 low，high 只能显式 `?quality=high` | `src/quality.ts:39-80`、`src/quality.ts:118-139` |
+| 相机 | `PerspectiveCamera(62, aspect, 0.1, 900)`；跟随偏移 `camX = x - 1.9`、`camZ = z - 10.5`，高度 `y + 5.6 + speed*0.045`，FOV 随速度 62→73 | `src/view/renderer.ts:266`、`src/view/renderer.ts:828-863` |
+| 天空/雾 | 半径 600 的球体，顶点色一次性烘成“地平线 #b8d7ee → 天顶 #4f86c6”渐变；线性雾 60–340，背景=雾色 | `src/view/renderer.ts:387-421`、`src/view/renderer.ts:261-264`、`src/style.ts:15-18`、`src/style.ts:84-86` |
+| 光照/阴影 | 半球光 + 太阳方向光（#fff4e2，强度 2.0）+ 补光（#9fc4e8，0.25）；med/high 使用 `RoomEnvironment` PMREM（强度 0.25）；方向光阴影正交盒 90 m、2048 贴图、PCFSoft、跟随玩家 | `src/view/renderer.ts:31`、`src/view/renderer.ts:268-308`、`src/view/renderer.ts:805-812`、`src/style.ts:76-90` |
+| 地形 | 程序网格：x∈[-170,170]、z∈[-40,1400]、步长 2 m；每顶点按 `heightAt` 与 `normalAt` 计算**顶点色**，仅一个正弦 `ripple` 混合亮/暗雪色与岩石色；`MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.94 })` | `src/view/renderer.ts:25-29`、`src/view/renderer.ts:450-516` |
+| 物件 | 树 190 次尝试（`InstancedMesh` 6 边锥体 + 可选顶锥 + 5 边树干）；岩石 72 次尝试（`IcosahedronGeometry(1,0)` 实例 + 可选雪帽）；旗门为等距盒体；跳台为盒体组合，倾角固定 -0.24 | `src/world/mountain.ts:54-98`、`src/view/renderer.ts:518-691` |
+| 角色 | 纯盒体 + 1 个 `IcosahedronGeometry(0.31,1)` 头盔，约 30 个 `Mesh`；无骨骼/无部件分组动画 | `src/view/renderer.ts:693-767` |
+| 角色动画 | 仅 `playerBody.rotation.z = damp(…, edge*0.28, 10, 1/60)` 与 `scale.y` 小幅蹲缩；阻尼步长写死 `1/60`，不读帧 dt | `src/view/renderer.ts:101-103`、`src/view/renderer.ts:769-783` |
+| 雪粒 | 全局环境落雪 `THREE.Points`：low/med/high = 260/520/900 个，世界尺寸 0.2/0.23/0.24，32px 程序径向渐变贴图；随玩家移动的局部体积 ±45~50 m、y<28 循环下落 + 正弦摆动 | `src/view/renderer.ts:72-92`、`src/view/renderer.ts:328-354`、`src/view/renderer.ts:785-803`、`src/quality.ts:50-51`、`src/quality.ts:64-65`、`src/quality.ts:78-79` |
+| 玩家阴影 | med/high 有实时阴影；所有档都有贴地椭圆 blob 阴影（随离地高度缩小淡出） | `src/view/renderer.ts:423-438`、`src/view/renderer.ts:814-826` |
+| 后处理 | 仅 high：`EffectComposer` + `RenderPass` + `OutputPass`，RT `samples: 4`；无 bloom / AO / 调色 / 暗角 / 速度线 | `src/view/renderer.ts:356-366` |
+| 循环 | 物理固定 1/120 s、每帧最多 8 步；`FixedLoop.frame` 返回 `alpha`，但调用方丢弃，不做渲染插值 | `src/config.ts:1-3`、`src/core/loop.ts:39-62`、`src/main.ts:168`、`README.md:90`、`README.md:133` |
+| HUD | DOM/CSS：圆角半透明面板、backdrop-filter、系统字体；提示区在底部固定 3 行；提示文案**未列出 Shift 加速**（Shift 实际已绑定 `getTuck`） | `index.html:26`、`index.html:45-51`、`src/ui/hud.ts:50-84`、`src/input.ts:113-115`、`src/input.ts:134-150` |
+
+### 1.4 资源盘点
+
+- 仓库内**没有** `public`、`assets` 资源目录；未发现被引用的外部图片、模型、字体、音频（经目录列举与 Grep 检查；`README.md:163-166` 亦声明不加载外部资源）。
+- 仅有的位图是 `baselines` 目录下 low/med/high × 5 机位的验收 PNG（由 `scripts/capture.mjs` 生成：`scripts/capture.mjs:8-14`、`scripts/capture.mjs:42-60`）。
+- 运行时生成的资源只有：雪粒 32×32 渐变 `CanvasTexture`（`src/view/renderer.ts:72-92`）与 `RoomEnvironment` PMREM（`src/view/renderer.ts:296-303`）。
+- 结论：**画面完全依赖程序化几何 + 顶点色 + 少量灯光/雾**，没有任何表面贴图细节，这是“粗糙感”的结构性来源之一。
+
+### 1.5 已有验收能力与已知边界
+
+- 自动验证：`npm test`、`npm run typecheck`、`npm run smoke`、`npm run smoke:high`（`package.json:8-15`）；视觉捕获 `node scripts/capture.mjs --quality=low|med|high`（质量参数必须显式传，`scripts/lib/cdp.mjs:28-39`），基准/性能 `node scripts/bench.mjs --quality=…`。
+- 捕获机位固定 5 个（z≈20/140/350/760/830），输出到 `baselines`（`scripts/capture.mjs:8-14`）；注意 `__snowCapture` 是**单姿态快照**，不会回放滑行历史，因此依赖运动历史的刻痕/喷雪只能人工游玩验收（`src/view/renderer.ts:916-996`）。
+- 现有视觉验收全部在 swiftshader + 1280×800 完成；未覆盖真机 GPU 与其他分辨率；low 档在 z≈830 陡坡比 med 暗约 10–13/255（`README.md:178`）。
+
+### 1.6 第二轮复核新增证据（本次实际验证）
+
+- **地形与相机高度**（`node --input-type=module` 直接导入 `src/sim/heightfield.ts` 计算）：`heightAt(0,20)=0.0`、`heightAt(0,830)=-349.2`、`heightAt(0,1400)=-652.4`；按 `src/view/renderer.ts:830-836` 的公式，起点相机高度约 5.6 m、终点约 -338.1 m。这解释了为什么“固定世界坐标的远山”从起点到终点仰角会大幅变化，P1-3 因此改为**相机相对的背景山脊带**。
+- **雾因子估算**：线性雾 60–340（`src/style.ts:84-86`），横向 170 m 处雾因子约 0.393；终点附近相机 x 可达约 ±67 m（`src/sim/ski.ts:142-146`、`src/sim/heightfield.ts:78-81`），按 244 m 视线距离雾因子约 0.657，仍有约 34% 地形颜色残留，侧向收边有必要。
+- **光照方向**：`SUN_OFFSET = (-70,140,-50)`（`src/view/renderer.ts:31`）相对沿 +z 滑行方向位于**身后左侧**；因此不在前方天空放太阳圆盘（会与受光方向矛盾），P1-3 改为地平线暖色渐变带。
+- **low/med 灯光 token 对比**：low 的 `hemiIntensity 1.75 / sunIntensity 2.25 / fillIntensity 1.15` 本已高于 med 的 `0.85 / 2.0 / 0.25`（`src/style.ts:97-108` 对 `src/style.ts:76-87`），low 偏暗主因是缺 PMREM（`src/quality.ts:42,56`）；P0-4 的校准方向必须是把 low **提亮**而非压低。
+- **后备模块可用性**：`node_modules/three/examples/jsm/postprocessing/` 已包含 `UnrealBloomPass.js`、`GTAOPass.js`、`SSAOPass.js`、`SMAAPass.js`、`FXAAPass.js`、`ShaderPass.js`、`OutputPass.js`，P1-6/P2-3 不需新增 npm 依赖。
+- **测试约束**：`tests/quality.test.ts:135-157` 断言 med/high `shadowRange === 90`、low `dprCap === 1`、med/high `dprCap === 2`、med/high `postprocess` 分别为 false/true、`snowCount/snowSize` 逐档递增；改动 `QualityProfile` 字段或雪粒尺寸顺序时必须同步更新该测试与 `README.md`。`tests/renderer.test.ts:10` 锁定 `leanTarget(1) === 0.28`。
+- **冒烟选择器**：`scripts/smoke.mjs:398-417` 断言 `.touch-controls` 及 `.touch-stick` 等触屏控件、`pointer-events`/`touch-action`；没有断言 `.hud-hint` 文案（Grep 未命中），所以 P0-6 改提示文案风险低，但不得改 `.touch-*` 结构。
+- **落地检测字段**：`landings` 只在实际腾空 `airTime > 0.08` 着陆时递增（`src/sim/ski.ts:181-189`），随后 `airTime` 清零；P0-3/P1-2 的“落地”触发应比较帧间 `state.landings` 变化，而不是直接读 `airTime`。
+- **交付方式限制**：`__snowCapture` 为单姿态快照（`src/view/renderer.ts:916-996`，每次 `snapCamera()` 后同步渲染），不能验证轨迹/粒子历史；刻痕与喷雪必须人工游玩或后续专门加录制钩子验证。
+
+---
+
+## 2. 问题清单（画面为什么“粗糙”）
+
+> 每条至少一个真实文件位置。优先级列指向第 4 节方案项。
+
+| 编号 | 问题 | 代码证据 | 造成的视觉后果 | 改进项 |
+|---|---|---|---|---|
+| R1 | **表面无任何贴图细节**：无 normal/roughness/bump 贴图，材质参数恒定 | `src/view/renderer.ts:72-92`、`src/view/renderer.ts:296-303`、`src/view/renderer.ts:506-511`（Grep 无 TextureLoader/GLTFLoader/normalMap/roughnessMap） | 雪面像纯色塑料板，近景没有颗粒、波纹、高光变化 | P2-2 |
+| R2 | **雪面颜色只用单频正弦 + 坡度三档混合** | `src/view/renderer.ts:474-479`（`ripple` 只有一个 `sin(x*0.08+z*0.05)`）、`src/view/renderer.ts:506-511` | 明暗呈规则条带，缺乏雪包的随机起伏与迎光/背光方向感 | P0-1 |
+| R3 | **远景只有天空渐变**：无远山剪影、无云、无太阳/光晕；天空球顶点色是静态烘死的 | `src/view/renderer.ts:387-421`（无其他远景网格）；`src/style.ts:15-18` | 地平线空旷、像测试场景；镜头一抬就没有“雪场/山谷”空间层次 | P1-3 |
+| R4 | **地形侧向边界可能露出**：地形 x 仅 ±170 m，雾远端 340 m；横向 170 m 雾因子仅 (170-60)/(340-60)≈0.393；考虑终点附近相机 x 可偏到约 ±67 m（`src/sim/ski.ts:142-146`），244 m 视线距离处雾因子约 0.657，仍有约 34% 地形色残留 | `src/view/renderer.ts:25-29`、`src/view/renderer.ts:266`、`src/style.ts:84-86`、`src/sim/ski.ts:142-146` | 侧向视角下可能看到地形“切割边”与纯雾色背景的硬过渡（数值推断，未目视确认） | P1-3（背景带 + 侧向收边） |
+| R5 | **没有滑行刻痕**：Grep `Trail/track/carv` 只命中 `addTrailMarkers`，那是静态旗门杆，不是雪面轨迹 | `src/view/renderer.ts:314`、`src/view/renderer.ts:518-541` | 换刃、横滑、刹车后雪面毫无变化，缺少滑雪最核心的反馈与速度感 | P1-1 |
+| R6 | **粒子只有环境落雪**：没有转弯喷雪、刹车雪雾、落地雪爆、速度线；落雪仅在局部体积循环下落并绕玩家 | `src/view/renderer.ts:328-354`、`src/view/renderer.ts:785-803` | 高速转弯/起跳落地没有“扬雪”的冲击力；雪粒近镜头无淡出，可能变成大白斑（代码推断：`PointsMaterial` 常透明度 0.85、世界尺寸约 0.2 m、无逐粒淡出/近裁淡出） | P1-2、P0-5 |
+| R7 | **角色是刚体摆件**：仅整体绕 z 倾斜（最大 0.28 rad≈16°）与 y 轴缩放 0.08；无压刃、反弓、撑杖、腾空姿态；阻尼用固定 1/60 不随帧率 | `src/view/renderer.ts:693-767`、`src/view/renderer.ts:769-783`、`tests/renderer.test.ts:5-11` | 身体像一块斜着的方盒，转弯只看到整体侧倒，没有运动员的重心变化；高刷/掉帧下动画速度不一致 | P0-2、P2-1 |
+| R8 | **相机只有一个硬编码跟随位**：无速度侧倾、无落地压缩、无转向预判偏移（仅速度 FOV 变化） | `src/view/renderer.ts:828-863` | 转弯/落地画面没有重量感，镜头永远“端着” | P0-3 |
+| R9 | **画质低档落差大，而移动端默认低档**：low 关掉阴影/PMREM/后处理/物件细节，像素比上限 1，且 low 陡坡雪面比 med 暗约 10–13/255 | `src/quality.ts:39-52`、`src/quality.ts:118-131`、`src/style.ts:97-108`、`README.md:178` | 手机/粗指针用户看到的是最弱的雪面明暗与最简单的树石，第一印象更“粗” | P0-4 |
+| R10 | **阴影/接触感有上限**：实时阴影仅 med/high，正交盒 90 m、2048 贴图（约 4.4 cm/texel）；低档只有玩家 blob 阴影；无 AO | `src/view/renderer.ts:274-290`、`src/view/renderer.ts:423-438`、`src/quality.ts:42` | 树根、岩石、跳台与雪面接触处发飘，坡面起伏缺少自阴影层次 | P2-3、P1-4 |
+| R11 | **后处理几乎为空**：high 只有 RenderPass+OutputPass；med/low 无后处理，且 `antialias` 仅在不走 composer 时开启 | `src/view/renderer.ts:240`、`src/view/renderer.ts:356-366` | 没有高光泛光、没有接触阴影/调色，画面显得“平、干、塑料” | P1-6、P2-3 |
+| R12 | **物件重复与可读性弱**：旗门每 40 m 一对完全相同的盒杆；树是 6 边圆锥（低档连顶锥都关闭）；跳台是同样的橙色盒体、无入口标识；旗面不会动 | `src/view/renderer.ts:518-541`、`src/view/renderer.ts:543-606`、`src/view/renderer.ts:608-659`、`src/view/renderer.ts:661-691`、`src/quality.ts:49` | 赛道缺少节奏与地标，远处跳台/旗门不醒目，树石像同模复制 | P1-4 |
+| R13 | **模拟与渲染不同步**：`FixedLoop.frame` 已返回 `alpha`，调用方丢弃；渲染直接用最新物理状态 | `src/core/loop.ts:60-61`、`src/main.ts:168`、`src/main.ts:189`、`README.md:133` | 高刷新率屏幕上 120 Hz 物理与 rAF 相位不一致，角色/相机可能出现轻微抖动或顿挫 | P1-5 |
+| R14 | **HUD 信息文案有遗漏、提示块偏重**：底部提示固定 3 行且不含已实现的 Shift 加速；窄屏靠 `transform: scale(0.68)` 整体缩小；系统字体无等宽数字 | `src/ui/hud.ts:75-80`、`index.html:124-135`、`index.html:297-339`、`index.html:26` | HUD 抢走底部视觉重心，操作提示与实际按键不一致 | P0-6、P2-5 |
+
+---
+
+## 3. 参考页面学习点对照表
+
+> 可信度说明见第 0 节：本次未能取得参考页视觉内容；第 2 列凡“通用惯例推断”均为视觉做法归纳，不是对原页的实测描述。
+
+| # | 参考点 | 来源与可信度 | 本仓库现状 | 可执行改法（含起调参数） | 对应方案项 |
+|---|---|---|---|---|---|
+| 1 | 低多边形 + 柔和雪色板、冷阴影暖高光 | **通用惯例推断**（未实地观察） | 已有 `STYLE` 色板与 NeutralToneMapping（`src/style.ts:13-56`、`src/view/renderer.ts:244`），但雪面色阶与方向感不足 | 雪亮 `#eef6fc`、雪暗 `#b9d5e9` 保留；新增迎光项与三频雪包噪声；岩色 `#6f879f` 仅陡坡混入 | P0-1 |
+| 2 | 层叠远山剪影 + 雾化地平线 | **通用惯例推断** | 仅单层地形（x±170、z≤1400）+ 线性雾 + 纯渐变天空（`src/view/renderer.ts:25-29`、`src/view/renderer.ts:387-421`） | 相机相对的 3 层背景山脊带（近/中/远预混色 `#8fb0cd` / `#a4c1da` / `#b3cfe4`，`fog:false`、先画不写深度）+ 地平线暖色渐变带 + 地形侧向 90 m 收边；不改相机 far、不放与光照矛盾的太阳圆盘 | P1-3 |
+| 3 | 雪地刻滑沟槽（转弯留下两道痕） | **通用惯例推断**（刻滑主题核心反馈） | 无任何雪面轨迹（Grep 仅命中旗门函数 `src/view/renderer.ts:518-541`） | 实例化双条带轨迹池：每 0.9 m 落一段、宽 `0.10+0.14·|edge|` m、8–10 s 淡出、256 段环形复用 | P1-1 |
+| 4 | 转弯/落地喷雪与速度感 | **通用惯例推断** | 只有环境落雪 260–900 粒（`src/view/renderer.ts:328-354`、`src/quality.ts:50-79`） | 独立粒子池 192 粒：按 `speed·|edge|` 发射，落地时爆发 28 粒，生命 0.35–0.7 s | P1-2 |
+| 5 | 角色压刃、收身、腾空姿态；换装与双板/单板差异 | 功能层面为**实证转引**（`docs/reference-notes.md:25` 列出换装/头盔/雪服/雪板皮肤、双板/单板）；视觉姿态为**通用惯例推断** | 方盒刚体，只有整体倾斜与蹲缩；配色 token 已集中在 `src/style.ts:39-50` | 先做姿态参数（P0-2），再做部件化姿态（P2-1）；换色复用 `STYLE` token，不引入外部模型 | P0-2、P2-1 |
+| 6 | 环境/时段/天气（晴、晨昏、降雪） | **实证转引**（`docs/reference-notes.md:25` 记录参考页有“环境/时段/天气”入口）；具体画面为**通用惯例推断** | 单一光照/雾/天空，无天气或时段变化（`src/view/renderer.ts:261-308`） | 在 `style.ts` 增 4 组时段预设（day/dusk/dawn/snow），插值天空/雾/三盏灯；雪天只改粒子透明度/尺寸与雾距，不重建几何 | P2-4 |
+| 7 | 圆润半透明 HUD、超大速度数字 | **通用惯例推断**（现有 HUD 已具备圆角+毛玻璃：`index.html:45-51`） | HUD 已是圆角半透明；提示区 3 行、缺 Shift、数字非等宽 | 提示压成 1 行 + 8 s 自动折叠；数字 `font-variant-numeric: tabular-nums`；补 `Shift 加速` | P0-6、P2-5 |
+| 8 | 视角切换/自由环顾/拍照 | **实证转引**（`docs/reference-notes.md:12` 记录参考页 V 视角与右键环顾，`docs/reference-notes.md:25` 记录拍照入口） | 固定跟随相机；已有 `captureFrame` 可按任意宽高出图（`src/view/renderer.ts:916-996`） | **本画面方案不实现自由视角**（属交互范围）；仅留可选扩展：拍照复用 `captureFrame` 以 2× 视口输出 | P2-5（可选） |
+
+**明确不采纳/不编造的“参考点”**：原页面的真实主色值、角色模型风格、山脉轮廓、UI 布局像素参数、粒子数量、是否使用写实贴图——本次均无可靠视觉证据，不写入方案，也不作为目标承诺。
+
+---
+
+## 4. 分阶段改进项
+
+> 约定：每项给出「文件 + 改法 + 参数 + 预期视觉 + 验证」。参数均为**起调建议值**，实施后按 `baselines` 对比微调；**验证均为后续实现时的人工/脚本流程，不是本次执行结果**。
+
+### P0：低成本、高收益（单项 1 个文件内的局部小改）
+
+#### P0-1 雪面多频起伏 + 迎光/背光方向明暗
+- **文件**：`src/view/renderer.ts`（`buildTerrain`，`src/view/renderer.ts:450-516`）
+- **改法**：把单一 `ripple` 正弦（474 行）换成 3 频叠加，并用 `SUN_OFFSET`（`src/view/renderer.ts:31`）方向与 `normalAt` 求迎光项，重映射明暗混合系数；色 token 不变。
+- **参数**：
+  - `ripple = 0.50 + 0.50 * (0.55*sin(x*0.08 + z*0.05) + 0.30*sin(x*0.21 - z*0.13) + 0.15*sin(z*0.37 + x*0.19))`
+  - `sunDir = normalize(-70, 140, -50)`；`facing = clamp(nx*sunDir.x + ny*sunDir.y + nz*sunDir.z, 0, 1)`
+  - `mix = clamp(0.30 + 0.55*ripple + 0.15*facing - 0.15*steep, 0, 1)`；其余 `snowLight/snowShade/rockTint` 沿用 `#eef6fc / #b9d5e9 / #6f879f`
+- **预期视觉**：雪面出现不规则雪包明暗，迎光坡偏亮白、背光坡偏淡蓝，规则条带消失。
+- **验证**：实现后 `npm run typecheck`；`node scripts/capture.mjs --quality=med` 对比 `baselines` 中 z≈140、z≈350 机位（人工观察纹理是否自然、无摩尔纹）；不纳入 CI 判定。
+
+#### P0-2 骑手姿态参数化（不改模型结构）
+- **文件**：`src/view/renderer.ts`（`updatePlayer` 769-783 行、`updateFrame` 866-871 行）
+- **改法**：`updatePlayer(state, dt)` 接收真实 `dt`；删除写死的 `1/60` 阻尼步长；在现有 `leanTarget` 基础上增加俯仰/收身目标，不改 `leanTarget` 返回值以免破坏 `tests/renderer.test.ts:10` 的 0.28 断言。
+- **参数**：
+  - 倾角：`targetLean = leanTarget(state.edge) * 1.5`（最大 0.42 rad ≈ 24°），`damp(…, 12, dt)`
+  - 收身：`targetScaleY = state.grounded ? 1 - Math.max(0, state.weight)*0.10 - Math.abs(state.edge)*0.04 : 1.03`，`damp(…, 10, dt)`
+  - 俯仰：`targetPitch = state.grounded ? 0.06 + 0.10*Math.max(0, state.weight) : -0.15`，`damp(…, 8, dt)`，作用在 `playerBody.rotation.x`
+- **预期视觉**：压刃更深，按压重心时下蹲、腾空时收身后仰；高刷与低帧下姿态速度一致。
+- **快照兼容**：`snapPose` 分支目前只写 `rotation.z` 与 `scale.y`（`src/view/renderer.ts:775-778`），新增俯仰时必须同步 snap `playerBody.rotation.x`，否则 `__snowCapture` 与捕获基线会残留旧姿态。
+- **验证**：`npm test`（现有 `tests/renderer.test.ts` 不受影响）、`npm run smoke`；人工运行普通模式观察 A/D、W/S、Space 的姿态变化。
+
+#### P0-3 相机侧倾与落地压缩回弹
+- **文件**：`src/view/renderer.ts`（`updateCamera` 828-863 行、`snapCamera` 371-374 行）
+- **改法**：新增 `camRoll`、`camDip`、`lastLandings`、`prevAirTime` 字段；`camera.lookAt` 之后调用 `camera.rotateZ(camRoll)` 叠加滚转；每帧比较 `state.landings`（只在腾空 `airTime>0.08` 着陆时递增，`src/sim/ski.ts:181-189`）：递增即判定一次落地，用上一帧记录的 `prevAirTime` 计算下沉量，再阻尼回零并叠加到相机 y（保留现有地面高度下限钳制）。`snapCamera()` 中把 `camRoll/camDip` 清零并把 `lastLandings` 同步为当前 `state.landings`，避免 `__snowCapture` 快照带入历史回弹。
+- **参数**：
+  - 滚转：`rollTarget = state.grounded ? -state.edge*0.045 : -state.edge*0.02`（最大约 ±2.6°），`damp(camRoll, rollTarget, 4, dt)`
+  - 落地：`camDip = min(0.22, 0.08 + prevAirTime*0.12)`，`damp(camDip, 0, 6, dt)`；`camPos.y -= camDip`
+  - 每帧末 `prevAirTime = state.airTime`（快照模式置 0）
+- **预期视觉**：入弯时地平线轻微侧倾，落地有“砸下去再回弹”的重量感；现有速度 FOV 拉伸保留。
+- **验证**：`npm run typecheck`、`npm run smoke`；人工从跳台落地观察有无眩晕或过冲；`node scripts/capture.mjs --quality=med` 复查 z≈760（腾空）与 z≈830（落地后）无姿态残留。
+
+#### P0-4 low 档雪面明暗校准（移动端默认档）
+- **文件**：`src/style.ts`（`LOW_LIGHT_TOKENS`，`src/style.ts:97-108`）；如第一步不够，再动 `src/view/renderer.ts`（灯光创建段 268-294 行）
+- **改法（第二轮已修正方向）**：low 现有 hemi/fill 强度本来就高于 med（1.75/1.15 对 0.85/0.25，`src/style.ts:79-83` 对 `src/style.ts:100-104`），偏暗主因是 low 跳过 PMREM（`src/quality.ts:42,56`）；因此校准必须**提高** low 补光而不是压低。仅改 low 档三盏灯强度，不启用阴影/PMREM，保持低档性能定位。
+- **参数（起调）**：`hemiIntensity 1.75 → 2.10`、`sunIntensity 2.25 → 2.30`、`fillIntensity 1.15 → 1.50`；颜色与雾不变。若提亮后高光发白（`NeutralToneMapping` 压平），回退到 `hemi 1.95 / fill 1.30`，或在 `Renderer` 为 low 档追加低强度 `AmbientLight`（`#dbe8f5`，强度 0.20）作为第二步（仍不新增资源/依赖）。
+- **预期视觉**：low 档陡坡雪面不再比 med 暗 10–13/255（`README.md:178` 记录），目标 z≈830 机位均值差 ≤5/255；暗部仍保留层次。
+- **验证**：实现后分别运行 `node scripts/capture.mjs --quality=low` 与 `--quality=med` 对比 z≈830/z≈140；若过亮先回调 `fillIntensity`。`tests/quality.test.ts:160-176` 只校验 token 结构与 hex 合法性，调强度不破坏测试；真机 GPU 需补测。
+
+#### P0-5 环境雪粒近景参数微调
+- **文件**：`src/quality.ts`（雪粒参数 50-51、64-65、78-79 行）；`src/view/renderer.ts`（雪粒材质 342-351 行）
+- **改法**：缩小世界尺寸并降低不透明度，减轻靠近镜头时雪粒变成大块白斑的问题；low 档略增数量弥补密度。保持 `snowCount`、`snowSize` 逐档递增，满足 `tests/quality.test.ts:156-157`。
+- **参数**：`snowSize` low/med/high `0.20/0.23/0.24 → 0.15/0.17/0.18`；`snowCount` low `260 → 340`（med 520、high 900 不变）；`PointsMaterial.opacity 0.85 → 0.72`（`src/view/renderer.ts:347`）；`sizeAttenuation` 保持 true。真正的逐粒近裁淡出留给后续 `ShaderMaterial` 方案，不在本项范围。
+- **预期视觉**：近镜头雪花更小、更轻，不再遮挡视线；low 档雪量不减少。
+- **验证**：`npm test`（`tests/quality.test.ts` 顺序约束）；人工在出发/高速/腾空视角看近镜头有无白块；`node scripts/capture.mjs --quality=low` 对比 z≈20。
+
+#### P0-6 HUD 提示清理与操作文案对齐
+- **文件**：`src/ui/hud.ts`（提示模板 75-80 行）、`index.html`（`.hud-hint` 124-135 行）
+- **改法**：提示压缩为 1 行桌面版（补充 `Shift 加速`），触屏说明仅在 `@media (pointer: coarse), (max-width: 720px)` 下显示；完整提示改为 8 s 后自动淡出，仅保留角落小字入口（可先用纯 CSS 动画，不加键位）。
+- **参数**：桌面提示文案 `A/D 换刃 · W/S 重心 · C 刹车 · Space 跳跃 · Shift 加速 · P 暂停 · R 重开`；触屏提示仅 `左摇杆换刃/重心 · 右下刹车/跳跃`；淡出延迟 8 s，过渡 0.4 s，`opacity: 0.55`。
+- **预期视觉**：底部不再被 3 行文字占据，画面更干净，操作提示与实际绑定一致（`src/input.ts:113-115`）。
+- **验证**：人工检查桌面/窄屏布局；`npm run smoke`。已确认 `scripts/smoke.mjs:398-417` 的触屏断言只依赖 `.touch-controls`/`.touch-stick` 与 `[data-touch=...]` 结构，不读 `.hud-hint` 文案；改模板时不要动触屏控件 DOM。
+
+### P1：中等成本（1–3 个文件、新增轻量渲染子系统或管线调整）
+
+#### P1-1 双板刻滑轨迹（ribbon 实例池）
+- **文件**：`src/view/renderer.ts`（字段、初始化、`updateFrame` 869 行调用、新 `updateTrail(state)`）；`src/style.ts`（新增 `snowTrack: "#9db9d2"`）
+- **改法**：用 `InstancedMesh(PlaneGeometry(1,1).rotateX(-π/2), MeshBasicMaterial({ transparent:true, opacity:0.38, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-2 }), 256)` 做环形缓冲；接地且 `speed>3`、`|edge|>0.12` 时按累计位移每 0.9 m 落两段（左右板各一）；位置用 `heightAt` + `normalAt` 贴坡，朝向 = 板头方向并叠加 `edge*0.25` 的板刃偏转；过期段移到屏幕外复用。
+- **参数**：段长 0.95 m；宽 `0.10 + 0.14*|edge|` m（全压刃约 0.24 m）；横向偏移 ±0.30 m；离地 +0.035 m；寿命 10 s，最后 2 s 每段用 `instanceColor` 从 `#9db9d2` 线性插回雪色 `#eef6fc` 模拟淡出；最多 256 段（约 2×115 m 轨迹）；材质 `color: #ffffff`，由实例色承担雪痕颜色；`renderOrder = 1`。**注意**：`MeshBasicMaterial` 不支持逐实例透明度，淡出只能用颜色趋近雪色 + 末段缩宽近似；若要真正 alpha 淡出，需后续换 three 自带 `ShaderMaterial`（不新增依赖）。
+- **预期视觉**：转弯后雪面留下两条淡蓝沟槽，压刃越深越宽，直线滑行自然断续，刻滑轨迹一眼可读。
+- **验证**：人工游玩绕弯/刹车观察（`captureFrame` 为单姿态快照，无法体现轨迹历史）；`npm run typecheck`；`node scripts/bench.mjs --quality=med` 与改前对比 p95 增幅应 <5%。
+
+#### P1-2 喷雪粒子池 + 落地雪爆
+- **文件**：`src/view/renderer.ts`（复用 `createFlakeTexture` 72-92 行；新增第二个 `Points` 粒子池与 `updateSpray(state, dt)`）
+- **改法**：独立粒子池（上限 192，CPU 更新 position 属性；死亡粒子移到 y=-9999，`frustumCulled = false`）；从玩家板尾发射；用帧间 `state.landings` 递增（`src/sim/ski.ts:181-189`）触发一次落地雪爆，用上一帧 `prevAirTime` 决定规模。粒子速度含前向继承、侧向 `edge` 分量、向上分量与重力。
+- **参数**：
+  - 发射率：`rate = min(150, speed * (0.9*|edge| + 0.25*max(0, weight)))` 粒/秒（接地且 `speed>4`）；每帧按 `rate*dt` 累积取整
+  - 初速：沿滑行反方向 `-0.4~-0.8 m/s`，侧向 `edge * (1.2~2.4) m/s`，向上 `1.2 + 0.08*speed`（上限 3.2）m/s；继承玩家速度 25%；重力 6 m/s²
+  - 寿命 0.35–0.7 s；`PointsMaterial({ map: flakeTexture, color:#ffffff, size:0.18, transparent:true, opacity:0.9, depthWrite:false, sizeAttenuation:true })`；**`PointsMaterial` 只有统一 size，没有逐粒尺寸/透明度**——先按统一 0.18 m 实现；若需要 0.12–0.24 m 逐粒大小与寿命淡出，改用 three 自带 `ShaderMaterial`（`size`/`alpha` 作为顶点属性），不引入依赖
+  - 落地爆发：`state.landings` 增加时一次 28 粒，向上 1.8–3.0 m/s、水平随机 0–1.6 m/s（仅当上一帧 `prevAirTime>0.2` 时按满额，否则减半）
+  - 上限 192，超出覆盖最旧；位置世界固定（不跟玩家平移）
+- **预期视觉**：转弯时板尾拖出雪雾，落地炸开一圈雪点，速度越快喷得越远，显著增强速度感与操作反馈。
+- **验证**：人工游玩急弯/跳台落地；`npm run typecheck`；`node scripts/bench.mjs --quality=med` 观察 p95 与 `renderer.info.render.points` 增量；`__snowCapture` 为单姿态快照，不能体现连续喷射，不用于本项判定。
+
+#### P1-3 远景三层山脊背景带 + 地平线暖光 + 地形侧向收边
+- **文件**：`src/view/renderer.ts`（`buildSkyDome` 387-421 行、`draw` 873-877 行、`buildTerrain` 450-516 行）；`src/style.ts`（新增远山三色 token）
+- **改法（第二轮已重写）**：
+  1. **背景山脊带（相机相对，不改相机 far）**：新增 3 层山形条带 `BufferGeometry`，在相机局部空间 z=+520/+600/+700、x∈[-900,900]、64 列；下沿 y=-160，上沿按 3 频正弦 + `mulberry32` 抖动生成山峰（`src/view/renderer.ts:23` 已引入该函数）。材质 `MeshBasicMaterial({ vertexColors:true, fog:false, depthTest:false, depthWrite:false })`，`renderOrder` 分别 -950/-940/-930（天空球 -1000 先画）；在 `draw()` 中与天空球一样跟随相机位置（对应 `src/view/renderer.ts:874`），保证地平线构图在起点与终点一致。**不采用固定世界坐标远山**：实测 z=830→1400 地形再降约 303 m（`heightAt(0,830)=-349.2`、`heightAt(0,1400)=-652.4`），固定山脊的仰角会从起点到终点大幅漂移。
+  2. **配色与山高**：三层用预混色（不再受雾影响）近 `#8fb0cd`、中 `#a4c1da`、远 `#b3cfe4`，下沿渐变到雾色 `#b8d7ee`；山峰高度（相对相机眼高）近 60–90 m、中 80–125 m、远 100–160 m，在 520/600/700 m 处约 6.6–9.8° / 7.6–11.8° / 8.1–12.9° 仰角。
+  3. **地平线暖光带（可选）**：不画太阳圆盘（`SUN_OFFSET=(-70,140,-50)` 位于滑行方向身后左侧，见 1.6 节），改为同坐标系 z=+760 的竖直渐变带（宽 ±900、高 -40~+180），顶点色底部 `#b8d7ee` 向中心上方 `#f2efe2` 过渡，`fog:false`、`depthTest:false`、`renderOrder -925`，绘制在背景山脊之前形成薄暖雾。
+  4. **地形侧向收边**：在 `buildTerrain` 的 ±170 m 边界外各加 90 m 裙边（x 170→260 与 -170→-260，6 列、z 步长 2 m，约 +17k 三角形 / +7%）；内缘颜色复用原顶点色公式，外缘顶点色=雾色 `#b8d7ee` 并受雾，使侧向切割边最终融入背景；只改渲染网格，`heightAt` 与物理边界不动。
+- **参数**：山脊 3 层、64 列（x 采样间隔约 28 m）；山脊上沿噪声振幅按层 30/45/60 m 叠加；`renderOrder` 依次 -950/-940/-930/-925；裙边 6 列 × 90 m，顶点色由内到外按 `t∈[0,1]` 线性过渡到 `#b8d7ee`。
+- **预期视觉**：地平线出现近中远三层青蓝山脊与薄暖雾光；起点和终点天际线都稳定；侧向不再出现地形“切边”。
+- **验证**：人工查看 z≈20 与 z≈830；`node scripts/capture.mjs --quality=med` 对比 z≈830 地平线；确认背景带不遮挡赛道物件（先画、不写深度）且 `bench` p95 增幅可接受；不改相机 far，无新增深度精度风险。
+
+#### P1-4 物件可读性：树雪顶、岩石雪帽、旗门节奏、跳台标识
+- **文件**：`src/view/renderer.ts`（`addTrailMarkers` 518-541、`addTrees` 543-606、`addRocks` 608-659、`addRamps` 661-691）；`src/style.ts`（可选 `rampDeck` 提亮）
+- **改法**：
+  - 树顶锥混雪比例从 `0.26 + tone*0.14` 提到 `0.50 + tone*0.22`；顶锥半径比 0.72→0.78；保持 `sceneryDetail` 开关不改资产结构。
+  - 岩石雪帽脚半径比 0.68→0.78、高度比 0.26→0.34。
+  - 旗门：杆高 1.9→2.2 m；旗面 0.52×0.30→0.72×0.42 m；按 `floor(z/80) % 2` 交替红/蓝段，旗面绕 y 轴朝内偏 `side*0.35 rad`。
+  - 跳台：甲板色 `#ffb03a → #ffc04d`（或用 `emissive #ff8a2a, emissiveIntensity 0.25`），入口两侧加 2 根高 2.2 m 的白色旗杆（复用 `markerFlag`）。
+- **参数**：如上；树/岩实例数量与碰撞几何不变（`src/world/mountain.ts:54-98`、`src/world/geometry.ts` 不动）。
+- **预期视觉**：树冠顶部有清晰积雪层、岩石像戴雪帽；旗门成段变色形成赛道节奏；跳台在远处更醒目。
+- **验证**：人工查看 z≈140（树石）、z≈350（旗门/跳台）；`npm run smoke` 确认碰撞/存档语义未受渲染改动影响。
+
+#### P1-5 渲染插值（只插值渲染副本，不动物理）
+- **文件**：`src/main.ts`（`frame` 130-191 行）
+- **改法**：保留上一帧渲染用的 `prevRenderState`，`const { alpha } = loop.frame(now)`；在调用 `renderer.render` 前构造插值副本（`x/y/z/heading/edge/weight` 按 `alpha` 在 prev 与 current 间插值），仅用于渲染；`startRun`/越界重置（`src/main.ts:134-138`）时清空 prev，首帧 alpha=1 直接使用当前状态。`steps===0` 的帧复用上一份副本。
+- **参数**：`alpha` 直接取 `FixedLoop.frame` 返回值（`src/core/loop.ts:60-61`，已钳制在 [0,1]）；插值字段 6 个；`y` 用线性插值即可；相机由插值后的状态驱动。
+- **预期视觉**：高刷新率屏幕与低帧率场景下角色和相机移动更顺滑，消除 120 Hz 物理与 rAF 的相位抖动。
+- **验证**：`npm test`、`npm run smoke`；人工在高刷屏或 DevTools CPU 降速下对比有无顿挫；物理测试不受影响。
+
+#### P1-6 high 档轻量 Bloom（可选，先测量再决定保留）
+- **文件**：`src/view/renderer.ts`（composer 356-366 行）
+- **改法**：在 `RenderPass` 与 `OutputPass` 之间加入 three 自带 `UnrealBloomPass`（`node_modules/three/examples/jsm/postprocessing/UnrealBloomPass.js` 已存在，不新增 npm 依赖），仅 `high` 档启用；`resize` 时同步 `composer.setSize` 已有逻辑（`src/view/renderer.ts:222-233`）。
+- **参数**：`strength 0.22`、`radius 0.35`、`threshold 0.92`；在色调映射前的线性 HDR 目标上工作。
+- **预期视觉**：雪面高光、太阳光晕和跳台亮面出现克制的柔光溢出，画面更通透（非泛光糊成一片）。
+- **验证**：`node scripts/bench.mjs --quality=high` 对比改前 p95 增幅 ≤10%；人工查看是否发灰；若 swiftshader 短冒烟超时则回退该项。
+
+### P2：高成本（结构升级或新增完整子系统）
+
+#### P2-1 骑手部件化/姿态系统（不引入外部模型）
+- **文件**：`src/view/renderer.ts`（`buildSkier` 693-767、`updatePlayer` 769-783、`updateFrame`）；`src/style.ts`（换色 token）；`tests/renderer.test.ts`（纯函数姿态测试）
+- **改法**：把现有盒体拆成命名枢轴组（骨盆、躯干、头、左右上臂/前臂、左右腿、双板、雪杖），保持低多边形盒体/低面数几何与现有 `STYLE` 配色；抽出纯函数 `poseTargets(state, time)` 返回各关节目标角，渲染层只做阻尼与赋值；雪板单独绕前进轴滚转模拟压刃，上身反向配重；雪杖在 `edge` 符号翻转且接地时做 0.18 s 前摆植杖；落地后 0.25 s 内由 0.86 倍身高恢复。保持 `window.__snowTest` 遥测字段与 `leanZ` 语义不变，避免破坏 `scripts/smoke.mjs`。
+- **参数**：板刃滚转 `edge*0.42 rad`；上身反倾 `-edge*0.15 rad`；躯干前倾 `0.15 + 0.25*max(0, weight)`（腾空 -0.25）；植杖触发窗口 `edge 过零 ±0.05`、周期 ≥0.4 s；落地压缩 `scaleY 0.86 → 1.0`，时长 0.25 s；阻尼 λ 10–14。
+- **预期视觉**：角色能看出压刃、反弓、撑杖、收身与落地缓冲，不再是“斜着的盒子”；也可通过 `STYLE` token 快速做雪服/雪板换色。
+- **验证**：`poseTargets` 补纯函数单测并纳入 `npm test`；`npm run smoke`/`smoke:high` 确认遥测字段与 `leanZ` 符号不回归；人工游玩观察各姿态无穿模。
+
+#### P2-2 程序化雪面法线/粗糙度贴图与地形材质细节
+- **文件**：`src/view/renderer.ts`（`buildTerrain` 450-516、材质 506-511）；`src/style.ts`
+- **改法**：运行时用 `mulberry32` 生成 512×512 高度噪声（4 层 fbm + 细颗粒），中心差分生成法线 `DataTexture`；另生成 256×256 粗糙度噪声图映射到 0.78–0.96；挂到地形 `MeshStandardMaterial` 的 `normalMap`（repeat 按 16 m 一格平铺）与 `roughnessMap`；**保留 `flatShading: true` 以维持三档一致的低多边形风格**（法线贴图会在面法线基础上扰动，仍然生效）；若想试验 high 平滑法线，仅作为独立开关并需人工对比后再决定。
+- **参数**：`normalScale (0.35, 0.35)`；贴图平铺 `repeat (21, 90)`（约 16 m/格）；`roughness 0.94 → 0.86` 并叠加 `roughnessMap` 0.78–0.96；噪声种子固定；`flatShading` 保持 true（实验项 `flatShading: false` 仅 high 单独评估）。内存约 1.3 MB（RGBA 512² + 256²）。
+- **预期视觉**：近景雪面出现细颗粒与风蚀波纹，光照下滑动的高光变化，不再像一整块纯色塑料；配合 P1-6 有细微闪光。
+- **验证**：`node scripts/capture.mjs --quality=high` 与 `--quality=med` 对比 z≈140/z≈350；`node scripts/bench.mjs --quality=high` 确认 p95 增幅可接受；人工在真机 GPU 检查高光是否过噪。
+
+#### P2-3 high 档完整后处理栈（AO + 调色 + 暗角，可选速度线）
+- **文件**：`src/view/renderer.ts`（356-366 行）；`src/style.ts`（调色参数）
+- **改法**：high 档链路调整为 `RenderPass → GTAOPass → UnrealBloomPass → 调色 ShaderPass → OutputPass`；`GTAOPass` 与 `ShaderPass` 使用已确认存在的 three 自带 examples 模块（`node_modules/three/examples/jsm/postprocessing/GTAOPass.js`、`node_modules/three/examples/jsm/postprocessing/ShaderPass.js`，不新增依赖）；继续复用现有 `qualityProfile("high").postprocess === true` 开关，不改 `QualityProfile` 字段与 `tests/quality.test.ts:135-157` 的断言；速度线可做成按 `speed` 控制强度的屏幕空间径向条纹 ShaderPass（仅高速时出现）。真实方向光阴影盒仍保持 90 m（`src/quality.ts:59,73`），本项不偷偷扩大阴影范围。
+- **参数**：GTAO `radius 0.35 m`、`samples 16`、`thickness 1`、`distanceExponent 1`；Bloom `threshold 0.90 / strength 0.30 / radius 0.4`；调色 `lift (0.98, 1.00, 1.03)`、`gain (1.03, 1.00, 0.97)`、饱和度 1.05、对比 1.03；暗角强度 0.16；速度线强度 `clamp((speed-20)/24, 0, 1) * 0.12`（只在 `speed>20` 时出现）。
+- **预期视觉**：树根/岩石/跳台与雪面有接触阴影，画面有冷暖层次与轻微镜头暗角；高速时边缘有速度线，整体从“测试场景”变为“有摄影感的雪场”。
+- **验证**：`node scripts/bench.mjs --quality=high` 设定 p95 预算（如 1080p 真机 ≤16.7 ms 为目标，不把无头数值当结论）；人工对比开关后画面；med/low 不受影响。
+
+#### P2-4 时段/天气氛围预设（对齐参考页功能方向）
+- **文件**：`src/style.ts`（新增 `SKY_PRESETS`）；`src/view/renderer.ts`（`buildSkyDome`、灯光/雾/背景初始化）；`src/main.ts`（可选按键/URL 参数）；`docs/reference-notes.md` / `README.md`（差异与操作说明更新）
+- **改法**：把现有 day 光照/雾/天空 token 收进预设表，新增 dawn / dusk / snow 三组；切换时在 1.5 s 内插值天空顶点色、`scene.fog` 颜色/起止、三盏灯颜色与强度、`scene.background` 和粒子透明度/尺寸；雪天只调整粒子外观，不重建几何。交互层可先仅支持 URL 参数（如 `?weather=snow`）再考虑键位，避免扩大输入契约；若新增键位或影响规则，按仓库约定评估 `RULESET_VERSION` 与冒烟（`README.md:101`、`docs/plan-baseline.md:28`）。
+- **参数**：day 沿用现值；dusk：太阳 `#ffb27a / 1.7`、雾 `#d9c2c2`、`fogFar 300`、天顶 `#35578c`、地平 `#f4c7a3`；dawn：太阳 `#ffd2a8 / 1.8`、雾 `#c9d9ef`、天顶 `#5d86b8`、地平 `#f4dcc9`；snow：太阳 `1.3`、半球 `1.1`、雾 `#cfdbe6`、`fogNear 30 / fogFar 190`、雪粒透明 0.95、尺寸 ×1.25。插值时长 1.5 s。
+- **预期视觉**：傍晚暖光、清晨冷雾、降雪低能见度三种氛围；对应参考页“环境/时段/天气”的功能方向（**实证转引** `docs/reference-notes.md:25`，具体画面为通用惯例推断）。
+- **验证**：人工逐预设查看 z≈20/z≈350/z≈830；`npm run smoke`（若加键位或 URL 参数需同步冒烟与 README）；性能不得低于原 day 预设的 p95 预算。
+
+#### P2-5 HUD 精修与拍照模式（可选）
+- **文件**：`index.html`、`src/ui/hud.ts`、`src/view/renderer.ts`（`captureFrame` 916-996 行）
+- **改法**：HUD 面板圆角 10→14 px、背景 `rgba(10,22,38,0.55)`、边框 `rgba(255,255,255,0.14)`；速度/时间数值加 `font-variant-numeric: tabular-nums`、字重 800 与浅蓝渐变文字；触屏按钮加内联 SVG 图标（不引入外部字体/图片）；拍照复用 `captureFrame` 以 2× 视口尺寸输出 PNG（现有捕获固定 DPR=1，可直接传 `width/height` 为视口的 2 倍），仅作为显式操作入口，不影响正常渲染。
+- **参数**：面板圆角 14 px；速度字号保持 34 px；HUD 缩放在 420 px 宽以下改为 0.78（现 0.68 过小）；拍照输出 2560×1600（1280×800 视口的 2×）。
+- **预期视觉**：HUD 更精致、数字不跳动、底部更清爽；高清出图可用于分享与对比。
+- **验证**：人工检查 1280×800 与手机宽度布局；`npm run smoke`（HUD 文本断言）；拍照功能补一次本地导出检查（不纳入 CI）。
+
+#### P2-6 自适应分辨率与真机验收（性能护栏）
+- **文件**：`src/quality.ts`、`src/view/renderer.ts`（`onResize` 222-233、`draw`）；`docs/perf-checklist.md`（补人工清单）
+- **改法**：渲染器内维护最近 120 帧 rAF 间隔中位数/p95，自适应结果保存为 `Renderer` 私有字段（如 `adaptiveScale`），**不写入 `QualityProfile`**；p95 > 22 ms 时把 DPR 乘以 0.85（下限 0.75），连续 300 帧 < 14 ms 再按 0.05 回升到档位上限；仅在 low/med 生效，high 保持显式；不跨档切换后处理，避免突跳。注意 `onResize`（`src/view/renderer.ts:222-233`）会按 `profile.dprCap` 重设 pixelRatio，必须把 `adaptiveScale` 一并乘入并同步 `composer.setPixelRatio`。新增 `?dpr=` 覆盖用于排查。
+- **参数**：DPR 范围 0.75–档位 `dprCap`（`src/quality.ts:41,55,69`，`tests/quality.test.ts:135-157` 锁定 low=1、med/high=2，不改这些字段）；统计窗口 120 帧；降档阈值 p95 22 ms；升档阈值 p95 14 ms 且持续 300 帧；`?quality=` 优先级不变（`src/quality.ts:134-139`）。
+- **预期视觉**：弱机自动牺牲分辨率保帧率，强机保持清晰；画面“粗糙”不再由卡顿/掉帧放大。
+- **验证**：`npm test`（quality 单测）、`npm run smoke:high`；真机 GPU 记录帧率与清晰度；按 `docs/perf-checklist.md` 补记录。
+
+---
+
+## 5. 实施顺序、依赖与验收约定
+
+- **建议顺序**：P0-1 → P0-4 → P0-2 → P0-3 → P0-5 → P0-6 → P1-5 → P1-1 → P1-2 → P1-3 → P1-4 → P1-6 → P2-2 → P2-1 → P2-3 → P2-4 → P2-5 → P2-6。
+- **依赖关系**：P1-2 复用现有雪粒贴图与 `landings` 计数（`src/sim/ski.ts:181-189`）；P1-3 为相机相对背景带 + 地形裙边，不依赖相机 far 调整；P1-6 依赖 `UnrealBloomPass`（已确认存在于 `node_modules/three/examples/jsm/postprocessing/`）；P2-3 复用现有 `postprocess` 开关并依赖 P2-2 的高光层次；P2-6 放最后做性能护栏，注意 `onResize` 会重设 pixelRatio。
+- **自动门禁（沿用仓库现有，不新增 CI 判定画面）**：`npm run typecheck`、`npm test`、`npm run smoke`、`npm run smoke:high`；`node scripts/capture.mjs --quality=…` 只生成人工对比图，`node scripts/bench.mjs --quality=…` 只做性能记录。
+- **人工视觉验收**：实现后运行 dev 服务器，用普通模式检查出发、弯道、跳台腾空、落地、终点 5 个场景；对比 `baselines` 现有 5 机位截图。**不把“打开窗口/截图”作为当前方案的完成判据**。
+- **测试同步约定**：只改渲染内部字段/参数且不动 `QualityProfile`、`leanTarget` 时无需改测试；若改动这些导出值或 HUD/触屏 DOM，需同步 `tests/quality.test.ts:135-157`、`tests/renderer.test.ts:5-11`、`scripts/smoke.mjs:398-417` 与 `README.md`。
+- **改动约束（给后续实现）**：
+  - 纯渲染改动不触碰物理参数与 `RULESET_VERSION = 3`（`src/config.ts:5`）；若引入新键位/规则（如 P2-4 的天气交互）需按 `README.md:101` 的约定评估版本递增、存档键与冒烟。
+  - 不改 `src/world/geometry.ts` 的碰撞几何；渲染层的树/岩视觉变化不得改变物理包围范围。
+  - 保持 `window.__snowTest`、`window.__snowCapture` 契约与 `tests/renderer.test.ts` 的 `leanTarget` 符号/数值约定，除非同步更新测试与脚本。
+  - 不新增 npm 依赖、不引入外部图片/模型/字体/音频。
+
+---
+
+## 6. 本次执行记录（方案边界证明）
+
+- **实际读取的文件**：`package.json`、`vite.config.ts`、`index.html`、`src/main.ts`、`src/style.ts`、`src/config.ts`、`src/quality.ts`、`src/input.ts`、`src/core/loop.ts`、`src/sim/heightfield.ts`、`src/sim/ski.ts`（1–120、138–207 行及 Grep 命中）、`src/view/renderer.ts`（全 1082 行）、`src/world/geometry.ts`、`src/world/mountain.ts`、`src/ui/hud.ts`、`tests/renderer.test.ts`、`tests/quality.test.ts`（Grep 命中断言 135-176 行）、`scripts/capture.mjs`、`scripts/lib/cdp.mjs`（1–45 行）、`scripts/smoke.mjs`（398–442 行及 Grep 命中）、`docs/reference-notes.md`、`docs/plan-baseline.md`、`README.md`（相关段落）；目录列举 `node_modules/three/examples/jsm/postprocessing`。
+- **实际执行的命令**：`Get-ChildItem -Recurse -File`（项目结构、资源盘点）、`Get-ChildItem -Force`（确认无 `.git`）、`git status --porcelain` 与 `git log --oneline -5`（均报非 git 仓库）、`Get-Content vite.config.ts`、内置 Grep 工具（`rg` 在本机不可用）；第二轮追加 `node --input-type=module -e "...heightAt/corridorHalfWidth..."`（只读导入 `src/sim/heightfield.ts` 计算高度、相机高度与雾因子）、`Get-ChildItem node_modules\three\examples\jsm\postprocessing`（确认后处理模块存在）。`webfetch` 访问参考页仅返回标题「禾木滑雪模拟器」。
+- **未执行**：`npm run dev`、`npm run build`、`npm test`、`npm run smoke`、`capture`/`bench`、浏览器启动、截图生成/读取、任何 `git add/commit`。
+- **文件变更**：第一轮新增 `docs/graphics-improvement-plan.md`；第二轮仅在同一文件上复核修订（见第 7 节）。未修改任何 `.py/.ts/.js/.html/.json/.css/.cmd` 或资源文件。因本目录不是 git 仓库，无法给出 `git status --porcelain`；可按文件修改时间复核：两轮累计只有本 md 变化。
+- **结论**：本方案为后续实现用，**本次不落码**。
+
+---
+
+## 7. 第二轮复核修订记录（相对第一版）
+
+1. **修正 P0-4 方向性错误**：第一版把 low 档 hemi/fill 从 1.75/1.15 压到 1.35/0.70，但 low 的强度本来就高于 med，偏暗是因为缺 PMREM（`src/quality.ts:42,56`、`src/style.ts:97-108`）；现已改为**提高** low 补光（2.10/1.50），并把 low 档追加低强度 `AmbientLight` 列为第二步。
+2. **修复编号引用错位并补 P0-5**：第一版 R6 指向并不存在的“雪粒 P0-5”（当时 P0-5 实际是 HUD）；现新增“环境雪粒近景参数微调”为 P0-5（`snowSize 0.15/0.17/0.18`、`opacity 0.72`、low 数量 340，保持 `tests/quality.test.ts:156-157` 的逐档递增），HUD 项改为 P0-6，并同步 R14、对照表与实施顺序。
+3. **重写 P1-3**：第一版“固定 z≈1500–2250 的远山 + 相机 far 提到 2400 + 太阳圆盘”存在三处问题——①实测起点到终点相机高差约 343.7 m（`heightAt(0,830)=-349.2`、`heightAt(0,1400)=-652.4`），固定远山仰角会明显漂移；②`SUN_OFFSET` 指向滑行方向身后左侧，前方太阳圆盘与受光方向矛盾；③未处理 x±170 m 地形横向边界（雾因子仅约 0.39–0.66）。现改为**相机相对 3 层背景山脊带 + 可选地平线暖光带 + 地形侧向 90 m 裙边**，不改相机 far。
+4. **粒子与落地触发纠正**：第一版给 `PointsMaterial` 写了“逐粒尺寸 0.12–0.24 m”和空中时间启发式；现明确 `PointsMaterial` 只有统一 size，先统一 0.18 m，逐粒大小/淡出需 `ShaderMaterial`；落地触发统一改为比较 `state.landings`（`src/sim/ski.ts:181-189`）。
+5. **补齐快照确定性**：为 P0-2 补 `snapPose` 需同步写 `playerBody.rotation.x`（`src/view/renderer.ts:775-778`）；为 P0-3 补 `snapCamera()` 需复位 `camRoll/camDip/lastLandings/prevAirTime`，避免 `__snowCapture` 捕获到历史姿态。
+6. **补充素材与测试边界证据**：确认 `UnrealBloomPass.js`、`GTAOPass.js`、`SSAOPass.js`、`SMAAPass.js`、`FXAAPass.js`、`ShaderPass.js`、`OutputPass.js` 均在 `node_modules/three/examples/jsm/postprocessing/` 内（无需新依赖）；补充 `tests/quality.test.ts:135-157` 对画质档字段的锁定（med/high `shadowRange=90`、low `dprCap=1`、med/high `dprCap=2`、`postprocess` 值、`snowCount/snowSize` 递增）与 `scripts/smoke.mjs:398-417` 的触屏选择器范围；P2-3 复用现有 `postprocess` 开关不改 profile 字段；P2-6 明确 `onResize` 重设 pixelRatio 时需同步 `adaptiveScale`，且不改测试锁定的 `dprCap/shadowRange`。
+7. **修正 P2-2 风格一致性**：第一版写 `flatShading: quality !== "high"` 会让 med/high 表面风格分叉；现改为保留 `flatShading: true`（三档一致），平滑法线仅作为 high 独立实验开关评估。
+8. **保留第一版已通过内容**：参考点可信度声明（未实地观察参考页视觉）、14 条带证据问题清单、P0/P1/P2 结构与每项“文件+改法+参数+预期+验证”、人工验证约定与“不落码”边界均保留；本轮只修订 `docs/graphics-improvement-plan.md`，未触碰源码与资源。

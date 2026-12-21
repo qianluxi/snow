@@ -1,0 +1,90 @@
+{
+  "quality": "high",
+  "seed": 20261219,
+  "generatedAt": "2026-12-20T13:51:02.002Z",
+  "rendererInfo": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+  "captureHook": "__snowCapture",
+  "source": "gl.readPixels (sync render, DPR=1, vertical flip)",
+  "shots": [
+    {
+      "name": "z020-start",
+      "file": "z020-start.png",
+      "width": 1280,
+      "height": 800,
+      "pose": {
+        "x": 0,
+        "y": 0,
+        "z": 20,
+        "heading": 0,
+        "edge": 0,
+        "weight": 0,
+        "grounded": true,
+        "speed": 8
+      }
+    },
+    {
+      "name": "z140-ridge",
+      "file": "z140-ridge.png",
+      "width": 1280,
+      "height": 800,
+      "pose": {
+        "x": 34,
+        "y": -37.39184379065452,
+        "z": 140,
+        "heading": 0.1,
+        "edge": -0.45,
+        "weight": 0.25,
+        "grounded": true,
+        "speed": 14
+      }
+    },
+    {
+      "name": "z350-carve",
+      "file": "z350-carve.png",
+      "width": 1280,
+      "height": 800,
+      "pose": {
+        "x": -4,
+        "y": -122.39571263238577,
+        "z": 350,
+        "heading": -0.28,
+        "edge": 0.65,
+        "weight": 0.4,
+        "grounded": true,
+        "speed": 18
+      }
+    },
+    {
+      "name": "z760-air",
+      "file": "z760-air.png",
+      "width": 1280,
+      "height": 800,
+      "pose": {
+        "x": 2,
+        "y": -308.78419601225215,
+        "z": 760,
+        "heading": 0.18,
+        "edge": -0.4,
+        "weight": -0.2,
+        "grounded": false,
+        "speed": 24
+      }
+    },
+    {
+      "name": "z830-horizon",
+      "file": "z830-horizon.png",
+      "width": 1280,
+      "height": 800,
+      "pose": {
+        "x": 0,
+        "y": -349.21666553616257,
+        "z": 830,
+        "heading": 0,
+        "edge": 0,
+        "weight": 0,
+        "grounded": true,
+        "speed": 6
+      }
+    }
+  ]
+}

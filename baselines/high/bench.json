@@ -1,0 +1,36 @@
+{
+  "quality": "high",
+  "seed": 20261219,
+  "capturedAt": "2026-12-20T13:57:07.888Z",
+  "software": true,
+  "rendererInfo": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+  "gpuTimerAvailable": true,
+  "raf": {
+    "frames": 10,
+    "p50": 154.10000000000036,
+    "p95": 166.79999999999927,
+    "p99": 166.79999999999927,
+    "min": 144.0999999999999,
+    "max": 166.79999999999927
+  },
+  "finishMs": {
+    "p50": 1.2000000029802322,
+    "p95": 1.8999999985098839,
+    "min": 0.7999999970197678,
+    "max": 1.8999999985098839
+  },
+  "timerQuery": true,
+  "gpuTimerMs": null,
+  "render": {
+    "calls": 170,
+    "triangles": 268621,
+    "points": 900,
+    "lines": 0,
+    "geometries": 36,
+    "textures": 5
+  },
+  "notes": [
+    "EXT_disjoint_timer_query_webgl2 已创建查询但未在轮询窗口内返回有效结果（或 GPU_DISJOINT），回退 gl.finish()；swiftshader 下 gl.finish() 用于逼近 GPU 完成时间。",
+    "finishMs 为同步 render + gl.finish 的墙钟时间；rAF p95 受浏览器合成与 vsync 影响。"
+  ]
+}
