@@ -527,22 +527,71 @@ export interface TerrainColorFactors {
   facing: number;
   /** 压雪机纹理（沿坡向的细密平行条纹，0–1）。 */
   groomed: number;
+  /** 风吹雪脊（斜向脊状噪声，0–1，供中尺度雪面明暗/粗糙度使用）。 */
+  sastrugi: number;
   mix: number;
 }
 
-/** 纯函数：雪面多频起伏 + 压雪条纹 + 迎光/背光方向明暗（P0-1 / 专家意见 #2）。 */
+function hash2D(ix: number, iz: number): number {
+  let h = (Math.imul(ix | 0, 374761393) + Math.imul(iz | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+function valueNoise2D(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = hash2D(ix, iz);
+  const b = hash2D(ix + 1, iz);
+  const c = hash2D(ix, iz + 1);
+  const d = hash2D(ix + 1, iz + 1);
+  return lerp(lerp(a, b, ux), lerp(c, d, ux), uz);
+}
+
+/** 纯函数：程序化 FBM 雪面噪声（3 层 value noise，范围 [0,1]），供雪面颜色/风吹雪脊使用。 */
+export function snowSurfaceFbm(x: number, z: number, octaves = 3): number {
+  const count = Math.max(1, Math.min(6, Math.floor(Number.isFinite(octaves) ? octaves : 3)));
+  const sx = (Number.isFinite(x) ? x : 0) * 0.045;
+  const sz = (Number.isFinite(z) ? z : 0) * 0.045;
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let fx = sx;
+  let fz = sz;
+  for (let i = 0; i < count; i++) {
+    sum += valueNoise2D(fx, fz) * amp;
+    norm += amp;
+    amp *= 0.5;
+    fx = fx * 2.03 + 17.1;
+    fz = fz * 2.03 - 9.7;
+  }
+  return clamp(sum / norm, 0, 1);
+}
+
+/** 纯函数：雪面多频 FBM 起伏 + 压雪条纹 + 风吹雪脊 + 迎光/背光方向明暗（P0-1 / 专家意见 #2）。 */
 export function terrainColorFactors(x: number, z: number, nx: number, ny: number, nz: number): TerrainColorFactors {
   const steep = clamp((1 - ny) * 2.6, 0, 1);
-  const ripple =
-    0.5 +
-    0.5 *
-      (0.55 * Math.sin(x * 0.08 + z * 0.05) +
-        0.3 * Math.sin(x * 0.21 - z * 0.13) +
-        0.15 * Math.sin(z * 0.37 + x * 0.19));
+  const fbm = snowSurfaceFbm(x, z, 3);
+  const wave =
+    0.55 * Math.sin(x * 0.08 + z * 0.05) +
+    0.3 * Math.sin(x * 0.21 - z * 0.13) +
+    0.15 * Math.sin(z * 0.37 + x * 0.19);
+  const ripple = clamp(0.5 + 0.42 * wave + 0.16 * (fbm - 0.5), 0, 1);
   const facing = clamp(nx * SUN_DIRECTION.x + ny * SUN_DIRECTION.y + nz * SUN_DIRECTION.z, 0, 1);
   const groomed = 0.5 + 0.5 * Math.sin(x * 2.4 + 0.18 * Math.sin(z * 0.09));
-  const mix = clamp(0.28 + 0.5 * ripple + 0.16 * facing - 0.15 * steep + 0.08 * (groomed - 0.5), 0, 1);
-  return { steep, ripple, facing, groomed, mix };
+  // 斜向风吹雪脊：沿 x 方向的频率低于 z 方向，形成拉长的脊状纹理。
+  const ridgeNoise = snowSurfaceFbm(x * 5.5 + 31.7, z * 1.6 - 17.2, 2);
+  const sastrugi = clamp(1 - Math.abs(2 * ridgeNoise - 1), 0, 1);
+  const mix = clamp(
+    0.28 + 0.5 * ripple + 0.16 * facing - 0.15 * steep + 0.08 * (groomed - 0.5) + 0.05 * (sastrugi - 0.5),
+    0,
+    1,
+  );
+  return { steep, ripple, facing, groomed, sastrugi, mix };
 }
 
 function tileValueNoise(size: number, period: number, rng: () => number): Float32Array {
@@ -624,9 +673,10 @@ export function terrainRoughnessBytes(size: number, seed: number): Uint8Array {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const i = y * size + x;
-      // 压雪纹路处略降低粗糙度，让迎光面出现细密的雪脊高光。
+      // 压雪纹路处略降低粗糙度，让迎光面出现细密的雪脊高光；斜向风吹雪脊形成不同方向高光。
       const corduroy = 0.03 * Math.sin((x / size) * Math.PI * 2 * 40);
-      const value = Math.round(clamp(0.78 + clamp(noise[i], 0, 1) * 0.16 - corduroy, 0.78, 0.96) * 255);
+      const windRidge = 0.018 * Math.sin(((x * 0.45 + y * 0.9) / size) * Math.PI * 2 * 12);
+      const value = Math.round(clamp(0.78 + clamp(noise[i], 0, 1) * 0.16 - corduroy + windRidge, 0.78, 0.96) * 255);
       data[i * 4] = value;
       data[i * 4 + 1] = value;
       data[i * 4 + 2] = value;
@@ -1629,7 +1679,7 @@ export class Renderer {
         const factors = terrainColorFactors(x, z, n.nx, n.ny, n.nz);
         color.copy(snowShade).lerp(snowLight, factors.mix);
         color.lerp(snowCool, (1 - factors.facing) * 0.22);
-        color.lerp(snowLight, factors.groomed * 0.05);
+        color.lerp(snowLight, factors.groomed * 0.05 + factors.sastrugi * 0.06);
         color.lerp(rockTint, factors.steep * 0.55);
         colors[p] = color.r;
         colors[p + 1] = color.g;
@@ -1741,6 +1791,7 @@ export class Renderer {
           const factors = terrainColorFactors(x, z, n.nx, n.ny, n.nz);
           color.copy(snowShade).lerp(snowLight, factors.mix);
           color.lerp(snowCool, (1 - factors.facing) * 0.22);
+          color.lerp(snowLight, factors.groomed * 0.05 + factors.sastrugi * 0.06);
           color.lerp(rockTint, factors.steep * 0.55);
           color.lerp(fogColor, t);
           colors[p] = color.r;

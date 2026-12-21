@@ -17,6 +17,7 @@ import {
   ridgeHeightAt,
   rockVariantIndex,
   sceneryExtraSpecs,
+  snowSurfaceFbm,
   sprayEmissionRate,
   sprayFanCone,
   sprayTailOffset,
@@ -90,7 +91,7 @@ test("terrainColorFactors：多频雪包与迎光项都在 [0,1] 且产生方向
     const x = -150 + i * 1.5;
     const z = 60 + i * 3;
     const f = terrainColorFactors(x, z, 0, 1, 0);
-    for (const value of [f.steep, f.ripple, f.facing, f.mix]) {
+    for (const value of [f.steep, f.ripple, f.facing, f.groomed, f.sastrugi, f.mix]) {
       assert.ok(Number.isFinite(value));
       assert.ok(value >= 0 && value <= 1);
     }
@@ -105,6 +106,24 @@ test("terrainColorFactors：多频雪包与迎光项都在 [0,1] 且产生方向
   const shade = terrainColorFactors(10, 100, -sun.x / len, -sun.y / len, -sun.z / len);
   assert.ok(lit.facing > shade.facing);
   assert.ok(lit.mix > shade.mix, "迎光面应比背光面更亮");
+});
+
+test("雪面 FBM 与风吹雪脊：确定、范围合法、非退化且有方向性变化", () => {
+  for (let i = 0; i < 60; i++) {
+    const x = -120 + i * 4.1;
+    const z = 40 + i * 11.3;
+    const a = snowSurfaceFbm(x, z);
+    const b = snowSurfaceFbm(x, z);
+    assert.equal(a, b, "FBM 应完全确定");
+    assert.ok(Number.isFinite(a) && a >= 0 && a <= 1);
+  }
+  const bad = snowSurfaceFbm(Number.NaN, Number.POSITIVE_INFINITY);
+  assert.ok(Number.isFinite(bad) && bad >= 0 && bad <= 1, "非有限坐标应安全回落");
+  const samples = [0, 13.5, 27.1, 40.4, 58.8, 77.2, 91.6, 118.3].map((x) => snowSurfaceFbm(x, 123.4));
+  assert.ok(Math.max(...samples) - Math.min(...samples) > 0.08, "FBM 应在空间中产生可见变化");
+  const f = terrainColorFactors(10, 100, 0, 1, 0);
+  assert.ok(Number.isFinite(f.sastrugi) && f.sastrugi >= 0 && f.sastrugi <= 1);
+  assert.ok(Math.abs(f.sastrugi - terrainColorFactors(10, 100, 0, 1, 0).sastrugi) < 1e-12);
 });
 
 test("程序化雪面贴图：高度场确定、法线/粗糙度字节范围合法", () => {
