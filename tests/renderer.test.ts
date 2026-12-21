@@ -26,6 +26,7 @@ import {
   sceneryExtraSpecs,
   skiBindingSpec,
   skiTipLayout,
+  snowCapTintHex,
   snowStreakAngle,
   snowSurfaceFbm,
   snowflakeDrift,
@@ -204,6 +205,18 @@ test("雪面 FBM 与风吹雪脊：确定、范围合法、非退化且有方向
   const f = terrainColorFactors(10, 100, 0, 1, 0);
   assert.ok(Number.isFinite(f.sastrugi) && f.sastrugi >= 0 && f.sastrugi <= 1);
   assert.ok(Math.abs(f.sastrugi - terrainColorFactors(10, 100, 0, 1, 0).sastrugi) < 1e-12);
+});
+
+test("树雪/岩雪天气着色：白昼保持本色、黄昏偏暖、非法十六进制安全回落", () => {
+  assert.equal(snowCapTintHex("#f4fbff", "#ffffff"), "#f4fbff");
+  assert.equal(snowCapTintHex("#eef6fc", "#ffffff"), "#eef6fc");
+  const dusk = snowCapTintHex("#f4fbff", "#ffe0c7");
+  assert.notEqual(dusk, "#f4fbff");
+  assert.match(dusk, /^#[0-9a-f]{6}$/);
+  assert.ok(Number.parseInt(dusk.slice(1, 3), 16) > Number.parseInt(dusk.slice(5, 7), 16), "黄昏雪帽应偏暖");
+  assert.equal(snowCapTintHex("#f4fbff", "bad"), "#f4fbff", "非法 tint 保持底色");
+  assert.equal(snowCapTintHex("bad", "#ffe0c7"), "#ffffff", "非法 base 回落白色");
+  assert.equal(snowCapTintHex("#F4FBFF", "#FFFFFF"), "#f4fbff", "输出小写规范十六进制");
 });
 
 test("粗糙度 FBM：同种子确定、不同种子有差异且保持 0.78–0.96 范围", () => {

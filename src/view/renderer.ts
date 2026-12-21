@@ -903,6 +903,23 @@ export function terrainRoughnessBytes(size: number, seed: number): Uint8Array {
   return data;
 }
 
+function parseHexColor(hex: string): [number, number, number] | null {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!match) return null;
+  const value = Number.parseInt(match[1], 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+}
+
+/** 纯函数：积雪材质颜色 × 天气雪面色调（sRGB 通道相乘，保持树雪/岩雪随天气统一偏向）。 */
+export function snowCapTintHex(baseHex: string, tintHex: string): string {
+  const base = parseHexColor(baseHex);
+  const tint = parseHexColor(tintHex);
+  if (!base) return "#ffffff";
+  if (!tint) return baseHex.toLowerCase();
+  const channels = base.map((channel, index) => Math.round((channel * tint[index]) / 255));
+  return `#${channels.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+}
+
 export function resolveWeatherTokens(preset: WeatherPreset, quality: QualityTier): WeatherTokens {
   const base = SKY_PRESETS[preset];
   if (preset === "day" && quality === "low") {
@@ -1056,6 +1073,7 @@ export class Renderer {
   private skyColors!: Float32Array;
   private readonly ridgeMeshes: THREE.Mesh[] = [];
   private readonly terrainMaterials: THREE.MeshStandardMaterial[] = [];
+  private readonly snowCapMaterials: { material: THREE.MeshStandardMaterial; base: string }[] = [];
   private readonly horizonGlow: THREE.Mesh;
   private readonly cloudLayer: THREE.Group;
   private cloudMaterial!: THREE.MeshBasicMaterial;
@@ -1628,6 +1646,9 @@ export class Renderer {
     this.fill.intensity = tokens.fillIntensity;
     this.updateSkyColors(tokens.skyZenith, tokens.skyHorizon, tokens.skyNadir);
     for (const mat of this.terrainMaterials) mat.color.set(tokens.snowTint);
+    for (const entry of this.snowCapMaterials) {
+      entry.material.color.set(snowCapTintHex(entry.base, tokens.snowTint));
+    }
     for (let i = 0; i < this.ridgeMeshes.length; i++) {
       this.paintRidgeLayer(this.ridgeMeshes[i], RIDGE_SPECS[i], tokens);
     }
@@ -2228,6 +2249,7 @@ export class Renderer {
     const trunkGeo = new THREE.CylinderGeometry(TREE_TRUNK_TOP_RADIUS, TREE_TRUNK_BOTTOM_RADIUS, TREE_TRUNK_HEIGHT, 5);
     const canopyMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.instanceBase), flatShading: true, roughness: 0.9 });
     const snowCapMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.treeSnowCap), flatShading: true, roughness: 0.82 });
+    this.snowCapMaterials.push({ material: snowCapMat, base: STYLE.treeSnowCap });
     const trunkMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.treeTrunk), flatShading: true, roughness: 0.95 });
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, world.trees.length);
 
@@ -2336,6 +2358,7 @@ export class Renderer {
     const capMat = capGeo
       ? new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.rockSnowCap), flatShading: true, roughness: 0.9 })
       : null;
+    if (capMat) this.snowCapMaterials.push({ material: capMat, base: STYLE.rockSnowCap });
     const caps = capGeo && capMat ? new THREE.InstancedMesh(capGeo, capMat, world.rocks.length) : null;
     const rockDark = new THREE.Color(STYLE.rockDark);
     const rockLight = new THREE.Color(STYLE.rockLight);
