@@ -140,6 +140,25 @@ const RIDGE_SPECS: readonly RidgeSpec[] = [
   { z: 700, minHeight: 110, maxHeight: 195, color: STYLE.ridgeFar, seed: 0x3c4d5e, renderOrder: -950, depth: 110, peaks: 5, rock: 0.26 },
 ];
 
+export interface RidgeAerialPerspective {
+  /** 与天空/地平线色的混合比例（越大越浅、空气感越强）。 */
+  haze: number;
+  /** 峰顶雪线亮色强度（越远对比度越低）。 */
+  crestContrast: number;
+  /** 背光山谷阴影强度（越远越淡）。 */
+  shade: number;
+}
+
+/** 纯函数：山体空气透视参数（专家意见 #1：越远颜色越浅、对比度越低）。layerIndex 0=近 1=中 2=远。 */
+export function ridgeAerialPerspective(layerIndex: number): RidgeAerialPerspective {
+  const order = clamp(Number.isFinite(layerIndex) ? layerIndex : 0, 0, 2);
+  return {
+    haze: 0.18 + order * 0.1,
+    crestContrast: 0.58 - order * 0.08,
+    shade: 0.35 - order * 0.05,
+  };
+}
+
 export interface RidgeProfileSpec {
   minHeight: number;
   maxHeight: number;
@@ -1740,12 +1759,14 @@ export class Renderer {
     const rows = 4;
     const position = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
     const colorAttr = mesh.geometry.getAttribute("color") as THREE.BufferAttribute;
+    const layerIndex = Math.max(0, RIDGE_SPECS.findIndex((entry) => entry === spec));
+    const perspective = ridgeAerialPerspective(layerIndex);
     const fog = new THREE.Color(tokens.fogColor);
     const horizon = new THREE.Color(tokens.skyHorizon);
-    const base = new THREE.Color(spec.color).lerp(horizon, 0.24);
-    const rock = new THREE.Color(STYLE.terrainRockTint).lerp(new THREE.Color(tokens.hemiGround), 0.42);
-    const crest = new THREE.Color(STYLE.ridgeSnowCrest).lerp(new THREE.Color(tokens.sunColor), 0.55);
-    const shade = fog.clone().lerp(new THREE.Color(tokens.hemiGround), 0.35);
+    const base = new THREE.Color(spec.color).lerp(horizon, perspective.haze);
+    const rock = new THREE.Color(STYLE.terrainRockTint).lerp(new THREE.Color(tokens.hemiGround), perspective.shade + 0.07);
+    const crest = new THREE.Color(STYLE.ridgeSnowCrest).lerp(new THREE.Color(tokens.sunColor), 0.45 + perspective.crestContrast * 0.17);
+    const shade = fog.clone().lerp(new THREE.Color(tokens.hemiGround), perspective.shade);
     const back = fog.clone().lerp(base, 0.3);
     const valley = spec.minHeight * 0.52;
     const range = Math.max(1, spec.maxHeight - valley);
@@ -1759,7 +1780,7 @@ export class Renderer {
       colorAttr.setXYZ(baseIndex, color.r, color.g, color.b);
       color.copy(rock).lerp(crest, 0.16 + (1 - spec.rock) * 0.3 + stripe * 0.12);
       colorAttr.setXYZ(baseIndex + 1, color.r, color.g, color.b);
-      color.copy(base).lerp(crest, 0.16 + snow * 0.56);
+      color.copy(base).lerp(crest, 0.16 + snow * perspective.crestContrast);
       colorAttr.setXYZ(baseIndex + 2, color.r, color.g, color.b);
       color.copy(back).lerp(shade, 0.25);
       colorAttr.setXYZ(baseIndex + 3, color.r, color.g, color.b);

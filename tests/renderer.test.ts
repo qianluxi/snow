@@ -17,6 +17,7 @@ import {
   polePlantDue,
   poseTargets,
   resolveWeatherTokens,
+  ridgeAerialPerspective,
   ridgeHeightAt,
   ridgeMistSpecs,
   rockSnowCoverage,
@@ -331,6 +332,23 @@ test("暴雪天气雪粒密度：暴雪最密、晴天最稀疏且各预设不�
   assert.equal(snow.snowDensity, 1, "暴雪应保留全部雪粒");
   assert.ok(day.snowDensity >= 0.5 && day.snowDensity < 1);
   assert.notEqual(resolveWeatherTokens("day", "low").snowDensity, undefined);
+});
+
+test("山体空气透视：越远雾化越强、峰顶/背光对比越低且夹取安全", () => {
+  const near = ridgeAerialPerspective(0);
+  const mid = ridgeAerialPerspective(1);
+  const far = ridgeAerialPerspective(2);
+  assert.ok(far.haze > mid.haze && mid.haze > near.haze, "越远与地平线混合越多");
+  assert.ok(far.crestContrast < mid.crestContrast && mid.crestContrast < near.crestContrast, "越远峰顶对比越低");
+  assert.ok(far.shade < mid.shade && mid.shade < near.shade, "越远阴影越淡");
+  for (const p of [near, mid, far]) {
+    assert.ok(p.haze > 0 && p.haze < 0.6);
+    assert.ok(p.crestContrast > 0.3 && p.crestContrast <= 0.6);
+    assert.ok(p.shade > 0.15 && p.shade <= 0.35);
+  }
+  assert.deepEqual(ridgeAerialPerspective(99), far, "超界按最远层夹取");
+  assert.deepEqual(ridgeAerialPerspective(-5), near);
+  assert.deepEqual(ridgeAerialPerspective(Number.NaN), near);
 });
 
 test("远景山体剖面：多峰确定性、峰谷差明显且随峰数/层高变化", () => {
