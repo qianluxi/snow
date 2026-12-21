@@ -322,6 +322,36 @@ export function leanTarget(edge: number): number {
   return edge * 0.28;
 }
 
+export interface SkiTipSegment {
+  z: number;
+  y: number;
+  rx: number;
+  length: number;
+  radiusScale: number;
+}
+
+/** 纯函数：雪板四段弧形上翘板头布局（专家意见 #4：有弧度的板头，而非简单长方形）。 */
+export function skiTipLayout(): readonly SkiTipSegment[] {
+  return [
+    { z: 0.9, y: 0.082, rx: -0.16, length: 0.26, radiusScale: 1 },
+    { z: 1.04, y: 0.14, rx: -0.46, length: 0.25, radiusScale: 0.94 },
+    { z: 1.14, y: 0.25, rx: -0.78, length: 0.22, radiusScale: 0.86 },
+    { z: 1.21, y: 0.39, rx: -1.1, length: 0.18, radiusScale: 0.78 },
+  ];
+}
+
+export interface SkiBindingSpec {
+  toeZ: number;
+  heelZ: number;
+  plateY: number;
+  leverY: number;
+}
+
+/** 纯函数：雪板前后固定器/释放杆锚点（专家意见 #4：固定器细节）。 */
+export function skiBindingSpec(): SkiBindingSpec {
+  return { toeZ: 0.22, heelZ: -0.26, plateY: 0.12, leverY: 0.185 };
+}
+
 export interface PoseInput {
   edge: number;
   weight: number;
@@ -2442,18 +2472,30 @@ export class Renderer {
       return mesh;
     };
 
-    // 双板：板身 + 三段弧形上翘板头 + 前后固定器 + 靴筒，绕前进轴（z）滚转模拟压刃。
+    // 双板：板身 + 四段弧形上翘板头 + 前后固定器/释放杆 + 靴筒，绕前进轴（z）滚转模拟压刃。
     const skiPivots: THREE.Group[] = [];
+    const tipLayout = skiTipLayout();
+    const binding = skiBindingSpec();
     for (const side of [-1, 1]) {
       const ski = new THREE.Group();
       ski.position.set(side * 0.3, 0, 0);
       body.add(ski);
       add(ski, new THREE.BoxGeometry(0.24, 0.075, 1.8), skiMat, 0, 0.05, -0.12);
-      add(ski, new THREE.BoxGeometry(0.24, 0.072, 0.34), skiTipMat, 0, 0.082, 0.94, -0.24);
-      add(ski, new THREE.BoxGeometry(0.22, 0.066, 0.3), skiTipMat, 0, 0.165, 1.09, -0.6);
-      add(ski, new THREE.BoxGeometry(0.19, 0.06, 0.24), skiTipMat, 0, 0.31, 1.17, -0.98);
-      add(ski, new THREE.BoxGeometry(0.28, 0.06, 0.1), bootMat, 0, 0.115, 0.19);
-      add(ski, new THREE.BoxGeometry(0.28, 0.06, 0.1), bootMat, 0, 0.115, -0.23);
+      for (const segment of tipLayout) {
+        add(
+          ski,
+          new THREE.BoxGeometry(0.24 * segment.radiusScale, 0.072 * segment.radiusScale, segment.length),
+          skiTipMat,
+          0,
+          segment.y,
+          segment.z,
+          segment.rx,
+        );
+      }
+      // 固定器：独立趾部/跟部金属底板 + 跟部释放杆，与雪靴形成层次。
+      add(ski, new THREE.BoxGeometry(0.3, 0.045, 0.12), trimMat, 0, binding.plateY, binding.toeZ);
+      add(ski, new THREE.BoxGeometry(0.3, 0.045, 0.14), trimMat, 0, binding.plateY, binding.heelZ);
+      add(ski, new THREE.BoxGeometry(0.06, 0.11, 0.05), packMat, 0, binding.leverY, binding.heelZ - 0.04);
       add(ski, new THREE.BoxGeometry(0.26, 0.1, 0.36), bootMat, 0, 0.16, -0.02);
       add(ski, new THREE.CylinderGeometry(0.125, 0.15, 0.3, 6), bootMat, 0, 0.34, -0.03);
       skiPivots.push(ski);
@@ -2486,10 +2528,15 @@ export class Renderer {
     chest.scale.z = 0.62;
     add(torso, new THREE.CylinderGeometry(0.19, 0.25, 0.14, 6), trimMat, 0, 0.44, 0.02);
     add(torso, new THREE.BoxGeometry(0.035, 0.68, 0.035), zipMat, 0, -0.02, 0.222);
+    // 兜帽：衣领后侧半包围兜帽轮廓。
+    const hood = add(torso, new THREE.CylinderGeometry(0.21, 0.25, 0.18, 6), jacketMat, 0, 0.34, -0.16, 0.35);
+    hood.scale.z = 0.72;
     const band = add(torso, new THREE.CylinderGeometry(0.345, 0.325, 0.1, 6), trimMat, 0, 0.17, 0);
     band.scale.z = 0.64;
     for (const side of [-1, 1]) {
       add(torso, new THREE.BoxGeometry(0.06, 0.62, 0.04), packMat, side * 0.16, -0.02, 0.2, 0.06, 0, side * -0.06);
+      // 护肩：雪服肩部小护具。
+      add(torso, new THREE.IcosahedronGeometry(0.09, 0), kneePadMat, side * 0.34, 0.28, 0.04).scale.set(1, 0.8, 1.1);
     }
     add(torso, new THREE.CylinderGeometry(0.23, 0.19, 0.56, 6), packMat, 0, -0.02, -0.31).scale.z = 0.6;
     this.torsoGroup = torso;
@@ -2516,6 +2563,7 @@ export class Renderer {
     const shaftGeo = new THREE.CylinderGeometry(0.018, 0.018, 1.15, 5);
     const gripGeo = new THREE.CylinderGeometry(0.032, 0.028, 0.16, 6);
     const basketGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.025, 6);
+    const strapGeo = new THREE.TorusGeometry(0.043, 0.011, 5, 8);
     const arms: THREE.Group[] = [];
     const forearms: THREE.Group[] = [];
     for (const side of [-1, 1]) {
@@ -2540,6 +2588,8 @@ export class Renderer {
       add(pole, shaftGeo, poleMat, 0, 0, 0);
       add(pole, gripGeo, gripMat, 0, 0.5, 0);
       add(pole, basketGeo, gripMat, 0, -0.4, 0);
+      // 雪杖腕带环：握把下方小环。
+      add(pole, strapGeo, trimMat, 0.045, 0.44, 0, Math.PI / 2, 0, 0);
       arms.push(arm);
       forearms.push(forearm);
     }

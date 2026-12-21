@@ -22,6 +22,8 @@ import {
   rockSnowCoverage,
   rockVariantIndex,
   sceneryExtraSpecs,
+  skiBindingSpec,
+  skiTipLayout,
   snowStreakAngle,
   snowSurfaceFbm,
   snowflakeDrift,
@@ -83,6 +85,26 @@ test("poseTargets：直立/压刃/重心/腾空姿态参数符合方案", () => 
   assert.ok(Math.abs(air.scaleY - 1.03) < 1e-12);
   assert.ok(Math.abs(air.pitch + 0.15) < 1e-12);
   assert.ok(Math.abs(air.torsoPitch + 0.25) < 1e-12);
+});
+
+test("滑雪者细节：四段弧形板头单调上翘收窄，固定器趾/跟锚点合法", () => {
+  const tip = skiTipLayout();
+  assert.equal(tip.length, 4);
+  for (let i = 0; i < tip.length; i++) {
+    const seg = tip[i];
+    assert.ok(Number.isFinite(seg.z + seg.y + seg.rx + seg.length + seg.radiusScale));
+    assert.ok(seg.length > 0 && seg.radiusScale > 0 && seg.radiusScale <= 1);
+    if (i > 0) {
+      assert.ok(seg.z > tip[i - 1].z, "板头分段应向前延伸");
+      assert.ok(seg.y > tip[i - 1].y, "板头高度应单调上翘");
+      assert.ok(seg.rx < tip[i - 1].rx, "板头仰角应逐渐增大");
+      assert.ok(seg.radiusScale <= tip[i - 1].radiusScale, "板头宽度应逐渐收窄");
+    }
+  }
+  const binding = skiBindingSpec();
+  assert.ok(binding.toeZ > binding.heelZ, "固定器趾部应在跟部前方");
+  assert.ok(binding.plateY > 0 && binding.leverY > binding.plateY);
+  assert.ok(Number.isFinite(binding.toeZ + binding.heelZ + binding.plateY + binding.leverY));
 });
 
 test("滑雪者姿态细化：起跳收腿、落地膝缓冲、转弯雪杖自然摆动", () => {
