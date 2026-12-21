@@ -115,7 +115,12 @@
         width: 150px;
         height: 8px;
         border-radius: 4px;
-        background: rgba(255, 255, 255, 0.18);
+        background-color: rgba(255, 255, 255, 0.18);
+        background-image: repeating-linear-gradient(
+          90deg,
+          rgba(255, 255, 255, 0.3) 0 1px,
+          transparent 1px 25%
+        );
         margin: 4px 0 8px auto;
         position: relative;
         overflow: hidden;
@@ -533,6 +538,32 @@
         }
         .hud-meter {
           width: 112px;
+        }
+      }
+      @media (max-height: 560px) {
+        .hud-top-left {
+          top: 8px;
+          left: 8px;
+          transform: scale(0.82);
+          transform-origin: top left;
+        }
+        .hud-top-right {
+          top: 8px;
+          right: 8px;
+          transform: scale(0.82);
+          transform-origin: top right;
+        }
+        .hud-hint {
+          bottom: 10px;
+          padding: 6px 10px;
+          font-size: 11px;
+        }
+        .hud-start {
+          top: 10%;
+          padding: 10px 14px;
+        }
+        .hud-start-title {
+          font-size: 20px;
         }
       }
     </style>

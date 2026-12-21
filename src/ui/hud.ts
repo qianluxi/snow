@@ -98,9 +98,9 @@ export class Hud {
         <div>滞空 <b data-hud="air">0.0 s</b></div>
         <div>种子 <b data-hud="seed">-</b></div>
         <div class="hud-label" style="margin-top:8px">换刃 EDGE <span class="hud-meter-value" data-hud="edgeValue">0</span></div>
-        <div class="hud-meter"><div class="mid"></div><div class="fill pos" data-hud="edge"></div></div>
+        <div class="hud-meter" role="meter" aria-label="换刃 EDGE" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div class="mid"></div><div class="fill pos" data-hud="edge"></div></div>
         <div class="hud-label">重心 WEIGHT <span class="hud-meter-value" data-hud="weightValue">0</span></div>
-        <div class="hud-meter"><div class="mid"></div><div class="fill pos" data-hud="weight"></div></div>
+        <div class="hud-meter" role="meter" aria-label="重心 WEIGHT" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"><div class="mid"></div><div class="fill pos" data-hud="weight"></div></div>
         <div data-hud="best" style="opacity:0.85"></div>
         <div data-hud="legacy" class="hud-legacy" hidden></div>
       </div>
@@ -177,6 +177,7 @@ export class Hud {
     el.style.left = `${visual.left}%`;
     el.classList.toggle("pos", visual.sign === "pos");
     el.classList.toggle("neg", visual.sign === "neg");
+    el.parentElement?.setAttribute("aria-valuenow", visual.label);
     if (valueEl.textContent !== visual.label) valueEl.textContent = visual.label;
   }
 
