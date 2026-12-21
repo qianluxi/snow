@@ -60,26 +60,33 @@ async function main() {
       log(`${quality}/${file} ${result.width}x${result.height} z=${result.pose.z} grounded=${result.pose.grounded}`);
     }
 
-    const replayResult = await cdp.eval(
-      `typeof window.__snowCaptureReplay === "function" ? window.__snowCaptureReplay(${JSON.stringify({
-        duration: 5,
-        width: Math.round(width),
-        height: Math.round(height),
-      })}) : null`,
-    );
-    if (replayResult && typeof replayResult.png === "string" && replayResult.png.startsWith("data:image/png;base64,")) {
+    const replayShots = [
+      { name: "replay-carve-mid", file: "replay-carve-mid.png", duration: 2.5 },
+      { name: "replay-carve", file: "replay-carve.png", duration: 5 },
+    ];
+    for (const replay of replayShots) {
+      const replayResult = await cdp.eval(
+        `typeof window.__snowCaptureReplay === "function" ? window.__snowCaptureReplay(${JSON.stringify({
+          duration: replay.duration,
+          width: Math.round(width),
+          height: Math.round(height),
+        })}) : null`,
+      );
+      if (!replayResult || typeof replayResult.png !== "string" || !replayResult.png.startsWith("data:image/png;base64,")) {
+        throw new Error(`capture: ${replay.name} 未返回 PNG dataURL`);
+      }
       const replayBase64 = replayResult.png.slice("data:image/png;base64,".length);
-      const replayFile = "replay-carve.png";
-      writeFileSync(path.join(outDir, replayFile), Buffer.from(replayBase64, "base64"));
+      writeFileSync(path.join(outDir, replay.file), Buffer.from(replayBase64, "base64"));
       shots.push({
-        name: "replay-carve",
-        file: replayFile,
+        name: replay.name,
+        file: replay.file,
         width: replayResult.width,
         height: replayResult.height,
         pose: replayResult.pose,
         replay: true,
+        duration: replay.duration,
       });
-      log(`${quality}/${replayFile} ${replayResult.width}x${replayResult.height} deterministic carving replay`);
+      log(`${quality}/${replay.file} ${replayResult.width}x${replayResult.height} deterministic carving replay t=${replay.duration}s`);
     }
 
     const telemetry = await cdp.eval(`typeof window.__snowTest === "function" ? window.__snowTest() : null`);

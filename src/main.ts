@@ -123,6 +123,7 @@ function startRun(): void {
   loop.setPaused(false);
   hud.hideOverlay();
   hud.showStart();
+  renderer.resetEffects();
   renderer.snapCamera(state);
 }
 

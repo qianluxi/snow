@@ -16,6 +16,7 @@ import {
   resolveWeatherTokens,
   ridgeHeightAt,
   rockVariantIndex,
+  sceneryExtraSpecs,
   sprayEmissionRate,
   sprayFanCone,
   sprayTailOffset,
@@ -356,18 +357,20 @@ test("HUD 动态仪表映射：换刃/重心数值、左右填充位置与正负
   assert.deepEqual(meterVisual(Number.POSITIVE_INFINITY), meterVisual(0));
 });
 
-test("刻滑喷雪扇形：左右关于中线对称展开，r 独立驱动 ±0.8 扇面", () => {
+test("刻滑喷雪扇形：同一 r 下左右严格镜像对称，r 独立驱动 ±0.8 扇面", () => {
   for (let r = 0; r <= 1; r += 0.25) {
     const right = sprayFanCone(1, r);
-    const left = sprayFanCone(-1, 1 - r);
+    const left = sprayFanCone(-1, r);
     const rightDir = right.lateral + right.spread;
     const leftDir = left.lateral + left.spread;
     assert.ok(rightDir > 0 && leftDir < 0);
-    assert.ok(Math.abs(rightDir + leftDir) < 1e-12, `左右扇形应关于中线镜像对称: r=${r}`);
+    assert.ok(Math.abs(rightDir + leftDir) < 1e-12, `同一 r 下左右扇形应点对点镜像: r=${r}`);
+    assert.ok(Math.abs(right.spread + left.spread) < 1e-12, "扩散项应随 edge 符号翻转");
   }
   const r0 = sprayFanCone(1, 0);
   const r1 = sprayFanCone(1, 1);
   assert.ok(Math.abs(r1.lateral + r1.spread - (r0.lateral + r0.spread) - 1.6) < 1e-12, "扇面全宽应为 1.6");
+  assert.equal(sprayFanCone(0, 0.75).lateral, 0);
   assert.deepEqual(sprayFanCone(Number.NaN, Number.NaN), { lateral: 0, spread: 0 });
 });
 
@@ -384,4 +387,24 @@ test("喷雪左右板尾交替：序号跨帧连续交替，压刃偏置随 edge
   }
   assert.ok(sprayTailOffset(2, 1) > 0 && sprayTailOffset(3, 1) < 0, "连续两粒应分别来自左右板尾");
   assert.equal(sprayTailOffset(0, Number.NaN), sprayTailOffset(0, 0));
+});
+
+test("裸露岩壁与小型雪堆：固定种子确定性、全部位于雪道外侧、尺寸有限", () => {
+  const a = sceneryExtraSpecs(20261219);
+  const b = sceneryExtraSpecs(20261219);
+  assert.deepEqual(a, b);
+  assert.equal(a.walls.length, 12);
+  assert.equal(a.mounds.length, 16);
+  for (const wall of a.walls) {
+    assert.ok(Number.isFinite(wall.x + wall.y + wall.z + wall.sx + wall.sy + wall.sz + wall.rot + wall.tone));
+    assert.ok(wall.sx > 0 && wall.sy > 0 && wall.sz > 0);
+    assert.ok(Math.abs(wall.x) > 8, "岩壁应位于雪道外侧");
+  }
+  for (const mound of a.mounds) {
+    assert.ok(Number.isFinite(mound.x + mound.y + mound.z + mound.sx + mound.sy + mound.sz + mound.rot));
+    assert.ok(mound.sx > 0 && mound.sy > 0 && mound.sz > 0);
+    assert.ok(mound.sy < mound.sx, "雪堆应为扁平低矮轮廓");
+  }
+  const other = sceneryExtraSpecs(7);
+  assert.notDeepEqual(a, other, "不同种子应产生不同布置");
 });

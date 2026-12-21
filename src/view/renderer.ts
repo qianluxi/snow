@@ -104,12 +104,15 @@ interface RidgeSpec {
   renderOrder: number;
   depth: number;
   peaks: number;
+  /** 中景前坡裸岩比例（0–1，专家意见 #1/#3：积雪覆盖 + 岩石裸露）。 */
+  rock: number;
 }
 
+// 远层先画、近层后画（depthTest 关闭，renderOrder 升序即前后顺序），避免远山覆盖近山。
 const RIDGE_SPECS: readonly RidgeSpec[] = [
-  { z: 520, minHeight: 60, maxHeight: 108, color: STYLE.ridgeNear, seed: 0x1a2b3c, renderOrder: -950, depth: 70, peaks: 4 },
-  { z: 600, minHeight: 85, maxHeight: 150, color: STYLE.ridgeMid, seed: 0x2b3c4d, renderOrder: -940, depth: 90, peaks: 4 },
-  { z: 700, minHeight: 110, maxHeight: 195, color: STYLE.ridgeFar, seed: 0x3c4d5e, renderOrder: -930, depth: 110, peaks: 5 },
+  { z: 520, minHeight: 60, maxHeight: 108, color: STYLE.ridgeNear, seed: 0x1a2b3c, renderOrder: -930, depth: 70, peaks: 4, rock: 0.18 },
+  { z: 600, minHeight: 85, maxHeight: 150, color: STYLE.ridgeMid, seed: 0x2b3c4d, renderOrder: -940, depth: 90, peaks: 4, rock: 0.55 },
+  { z: 700, minHeight: 110, maxHeight: 195, color: STYLE.ridgeFar, seed: 0x3c4d5e, renderOrder: -950, depth: 110, peaks: 5, rock: 0.26 },
 ];
 
 export interface RidgeProfileSpec {
@@ -346,13 +349,14 @@ export function landingMistCount(prevAirTime: number): number {
 }
 
 /**
- * 纯函数：刻滑喷雪扇形参数。edge 决定扇形中心偏向（±1.1），r∈[0,1) 独立驱动 ±0.8 的扇面扩散，
- * 左右扇形关于中线对称（不能用同一个 r 同时驱动偏向与扩散，否则一侧扇面会退化成单方向）。
+ * 纯函数：刻滑喷雪扇形参数。edge 决定扇形中心偏向（±1.1），r∈[0,1) 独立驱动 ±0.8 的扇面扩散；
+ * 扩散符号随 edge 翻转，同一 r 下左右方向严格互为相反数（真正关于中线镜像，而非仅统计分布对称）。
  */
 export function sprayFanCone(edge: number, r: number): { lateral: number; spread: number } {
   const e = clamp(Number.isFinite(edge) ? edge : 0, -1, 1);
   const t = clamp(Number.isFinite(r) ? r : 0.5, 0, 1);
-  return { lateral: e * 1.1, spread: (t - 0.5) * 1.6 };
+  const spread = (t - 0.5) * 1.6;
+  return { lateral: e * 1.1, spread: e < 0 ? -spread : spread };
 }
 
 /** 纯函数：喷雪左右板尾交替序号（偶数→右 +1，奇数→左 -1），非有限值按 0 处理。 */
@@ -430,6 +434,71 @@ export function deterministicReplayPoses(duration = 5, step = 1 / 60): ReplayPos
     else if (x < -limit) x = -limit;
   }
   return poses;
+}
+
+export interface RockWallSpec {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  rot: number;
+  tone: number;
+}
+
+export interface SnowMoundSpec {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  rot: number;
+}
+
+/**
+ * 纯函数：雪道两侧的裸露岩壁与小型雪堆（专家意见 #3）。
+ * 固定种子确定性布置，全部位于雪道外侧，避免干扰滑行与碰撞。
+ */
+export function sceneryExtraSpecs(seed: number): { walls: RockWallSpec[]; mounds: SnowMoundSpec[] } {
+  const rng = mulberry32(((Number.isFinite(seed) ? seed : 1) ^ 0x9e3779b9) >>> 0);
+  const walls: RockWallSpec[] = [];
+  const mounds: SnowMoundSpec[] = [];
+  for (let i = 0; i < 12; i++) {
+    const z = 70 + rng() * 780;
+    const side = rng() < 0.5 ? -1 : 1;
+    const hw = corridorHalfWidth(z);
+    const x = side * (hw + 9 + rng() * 22);
+    const radius = 2.4 + rng() * 2.6;
+    walls.push({
+      x,
+      y: heightAt(x, z),
+      z,
+      sx: radius * (1 + rng() * 0.5),
+      sy: radius * (1.2 + rng() * 1.3),
+      sz: radius * (0.8 + rng() * 0.5),
+      rot: rng() * Math.PI * 2,
+      tone: rng(),
+    });
+  }
+  for (let i = 0; i < 16; i++) {
+    const z = 40 + rng() * 820;
+    const side = rng() < 0.5 ? -1 : 1;
+    const hw = corridorHalfWidth(z);
+    const x = side * (hw + 1.8 + rng() * 18);
+    const radius = 0.9 + rng() * 1.5;
+    mounds.push({
+      x,
+      y: heightAt(x, z),
+      z,
+      sx: radius * (1.2 + rng() * 0.8),
+      sy: 0.35 + rng() * 0.45,
+      sz: radius * (0.9 + rng() * 0.5),
+      rot: rng() * Math.PI * 2,
+    });
+  }
+  return { walls, mounds };
 }
 
 /** 纯函数：相机滚转目标（rad），接地 ±0.045、腾空 ±0.02（P0-3）。 */
@@ -742,7 +811,7 @@ export class Renderer {
   private readonly spray: THREE.Points;
   private sprayPositions!: Float32Array;
   private readonly sprayData: SprayParticle[] = [];
-  private readonly sprayRng: () => number;
+  private sprayRng: () => number;
   private sprayCursor = 0;
   private sprayAccum = 0;
   private sprayTailSequence = 0;
@@ -920,6 +989,7 @@ export class Renderer {
     this.addTrailMarkers();
     this.addTrees(world);
     this.addRocks(world);
+    this.addExtraScenery(world);
     this.addRamps(world);
 
     this.trailMesh = this.buildTrailPool();
@@ -1123,6 +1193,42 @@ export class Renderer {
     window.addEventListener("resize", this.onResize);
   }
 
+  /** 清空滑痕/喷雪并复位喷雪随机序列与跨帧板尾序号，保证重开一局与回放捕获状态隔离。 */
+  resetEffects(): void {
+    this.trailCursor = 0;
+    this.trailDistance = 0;
+    this.trailHasLast = false;
+    const dummy = this.trailDummy;
+    dummy.position.set(0, -9999, 0);
+    dummy.quaternion.identity();
+    dummy.scale.set(0.0001, 0.0001, 0.0001);
+    dummy.updateMatrix();
+    for (let i = 0; i < TRAIL_CAPACITY; i++) {
+      this.trailBirth[i] = Number.NEGATIVE_INFINITY;
+      this.trailMesh.setMatrixAt(i, dummy.matrix);
+      this.trailMesh.setColorAt(i, this.trailTrackColor);
+    }
+    this.trailMesh.instanceMatrix.needsUpdate = true;
+    if (this.trailMesh.instanceColor) this.trailMesh.instanceColor.needsUpdate = true;
+    this.sprayRng = mulberry32(SPRAY_RNG_SEED);
+    this.sprayCursor = 0;
+    this.sprayAccum = 0;
+    this.sprayTailSequence = 0;
+    for (let i = 0; i < SPRAY_CAPACITY; i++) {
+      this.sprayPositions[i * 3] = 0;
+      this.sprayPositions[i * 3 + 1] = -9999;
+      this.sprayPositions[i * 3 + 2] = 0;
+      const particle = this.sprayData[i];
+      particle.vx = 0;
+      particle.vy = 0;
+      particle.vz = 0;
+      particle.life = 0;
+      particle.maxLife = 1;
+    }
+    const attr = this.spray.geometry.getAttribute("position") as THREE.BufferAttribute;
+    attr.needsUpdate = true;
+  }
+
   /** 快照前同步相机/骑手/特效的瞬时状态，避免 __snowCapture 带入历史姿态。 */
   snapCamera(state?: SkiState): void {
     this.cameraReady = false;
@@ -1178,6 +1284,10 @@ export class Renderer {
     this.fill.intensity = tokens.fillIntensity;
     this.updateSkyColors(tokens.skyZenith, tokens.skyHorizon, tokens.skyNadir);
     for (const mat of this.terrainMaterials) mat.color.set(tokens.snowTint);
+    for (let i = 0; i < this.ridgeMeshes.length; i++) {
+      this.paintRidgeLayer(this.ridgeMeshes[i], RIDGE_SPECS[i], tokens);
+    }
+    if (this.horizonGlow) this.paintHorizonGlow(this.horizonGlow, tokens);
     if (this.cloudMaterial) {
       const cloudColor = new THREE.Color(tokens.fogColor).lerp(new THREE.Color(STYLE.ridgeSnowCrest), 0.62);
       this.cloudMaterial.color.copy(cloudColor);
@@ -1269,48 +1379,37 @@ export class Renderer {
   }
 
   /**
-   * 立体远景山体（专家意见 #1）：每层含前坡底、山脊峰线、后坡底三行顶点，
-   * 形成有纵深的 3D 山体；峰顶按海拔混入雪线亮色，底部融入雾色形成空气透视。
+   * 立体远景山体（专家意见 #1）：每层含前坡底、裸岩坡面、山脊峰线、后坡底四行顶点，
+   * 形成有纵深与明显坡面的 3D 山体；中景前坡按 spec.rock 混入裸岩色，峰顶混入雪线亮色，
+   * 底部融入雾色形成空气透视。颜色由 paintRidgeLayer 按当前天气重算。
    */
   private buildRidgeLayer(spec: RidgeSpec): THREE.Mesh {
     const columns = RIDGE_SEGMENTS + 1;
-    const rows = 3;
+    const rows = 4;
     const positions = new Float32Array(columns * rows * 3);
     const colors = new Float32Array(columns * rows * 3);
     const indices = new Uint16Array((columns - 1) * (rows - 1) * 6);
-    const bottom = new THREE.Color(this.weatherCurrent.fogColor);
-    const base = new THREE.Color(spec.color);
-    const snowCrest = new THREE.Color(STYLE.ridgeSnowCrest);
-    const back = new THREE.Color().copy(bottom).lerp(base, 0.3);
-    const color = new THREE.Color();
     const valley = spec.minHeight * 0.52;
-    const range = Math.max(1, spec.maxHeight - valley);
     const frontZ = spec.z - spec.depth * 0.5;
+    const midZ = frontZ + (spec.z - frontZ) * 0.68;
     const backZ = spec.z + spec.depth;
     for (let c = 0; c < columns; c++) {
       const x = -RIDGE_HALF_WIDTH + (2 * RIDGE_HALF_WIDTH * c) / RIDGE_SEGMENTS;
       const crest = ridgeHeightAt(x, spec);
-      const snow = clamp((crest - valley) / range, 0, 1);
+      const midY = valley - 4 + (crest - valley) * 0.42;
       const f = c * rows * 3;
       positions[f] = x;
       positions[f + 1] = RIDGE_BOTTOM_Y;
       positions[f + 2] = frontZ;
-      colors[f] = bottom.r;
-      colors[f + 1] = bottom.g;
-      colors[f + 2] = bottom.b;
       positions[f + 3] = x;
-      positions[f + 4] = crest;
-      positions[f + 5] = spec.z;
-      color.copy(base).lerp(snowCrest, 0.16 + snow * 0.52);
-      colors[f + 3] = color.r;
-      colors[f + 4] = color.g;
-      colors[f + 5] = color.b;
+      positions[f + 4] = midY;
+      positions[f + 5] = midZ;
       positions[f + 6] = x;
-      positions[f + 7] = RIDGE_BOTTOM_Y;
-      positions[f + 8] = backZ;
-      colors[f + 6] = back.r;
-      colors[f + 7] = back.g;
-      colors[f + 8] = back.b;
+      positions[f + 7] = crest;
+      positions[f + 8] = spec.z;
+      positions[f + 9] = x;
+      positions[f + 10] = RIDGE_BOTTOM_Y;
+      positions[f + 11] = backZ;
     }
     let i = 0;
     for (let c = 0; c < columns - 1; c++) {
@@ -1342,10 +1441,44 @@ export class Renderer {
     mesh.name = `ridge-${spec.z}`;
     mesh.renderOrder = spec.renderOrder;
     mesh.frustumCulled = false;
+    this.paintRidgeLayer(mesh, spec, this.weatherCurrent);
     return mesh;
   }
 
-  /** 远山上方薄云层：低多边形压扁云团，不写深度、不参与雾，绘制在远山与地平线之上。 */
+  /** 按天气 token 重算某层山体顶点色：雾底 + 裸岩坡面 + 受光雪脊 + 背光蓝紫阴影。 */
+  private paintRidgeLayer(mesh: THREE.Mesh, spec: RidgeSpec, tokens: WeatherTokens): void {
+    const columns = RIDGE_SEGMENTS + 1;
+    const rows = 4;
+    const position = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const colorAttr = mesh.geometry.getAttribute("color") as THREE.BufferAttribute;
+    const fog = new THREE.Color(tokens.fogColor);
+    const horizon = new THREE.Color(tokens.skyHorizon);
+    const base = new THREE.Color(spec.color).lerp(horizon, 0.24);
+    const rock = new THREE.Color(STYLE.terrainRockTint).lerp(new THREE.Color(tokens.hemiGround), 0.42);
+    const crest = new THREE.Color(STYLE.ridgeSnowCrest).lerp(new THREE.Color(tokens.sunColor), 0.55);
+    const shade = fog.clone().lerp(new THREE.Color(tokens.hemiGround), 0.35);
+    const back = fog.clone().lerp(base, 0.3);
+    const valley = spec.minHeight * 0.52;
+    const range = Math.max(1, spec.maxHeight - valley);
+    const color = new THREE.Color();
+    for (let c = 0; c < columns; c++) {
+      const crestY = position.getY(c * rows + 2);
+      const snow = clamp((crestY - valley) / range, 0, 1);
+      const stripe = 0.5 + 0.5 * Math.sin(c * 0.83 + (spec.seed % 97) * 0.17);
+      const baseIndex = c * rows;
+      color.copy(fog);
+      colorAttr.setXYZ(baseIndex, color.r, color.g, color.b);
+      color.copy(rock).lerp(crest, 0.16 + (1 - spec.rock) * 0.3 + stripe * 0.12);
+      colorAttr.setXYZ(baseIndex + 1, color.r, color.g, color.b);
+      color.copy(base).lerp(crest, 0.16 + snow * 0.56);
+      colorAttr.setXYZ(baseIndex + 2, color.r, color.g, color.b);
+      color.copy(back).lerp(shade, 0.25);
+      colorAttr.setXYZ(baseIndex + 3, color.r, color.g, color.b);
+    }
+    colorAttr.needsUpdate = true;
+  }
+
+  /** 远山上方薄云层：低多边形压扁云团，不写深度、不参与雾，位于远山之上但被近景地形遮挡。 */
   private buildCloudLayer(): THREE.Group {
     const group = new THREE.Group();
     group.name = "cloud-layer";
@@ -1355,7 +1488,7 @@ export class Renderer {
       color: new THREE.Color(STYLE.ridgeSnowCrest),
       transparent: true,
       opacity: 0.26,
-      depthTest: false,
+      depthTest: true,
       depthWrite: false,
       fog: false,
     });
@@ -1370,7 +1503,7 @@ export class Renderer {
     return group;
   }
 
-  /** 地平线暖光带（P1-3 可选）：薄暖雾，不画与光照矛盾的太阳圆盘。 */
+  /** 地平线暖光带（P1-3 可选）：半透明薄暖雾叠在远山下部，不画与光照矛盾的太阳圆盘。 */
   private buildHorizonGlow(): THREE.Mesh {
     const cols = 8;
     const rows = 4;
@@ -1378,11 +1511,7 @@ export class Renderer {
     const bottomY = -40;
     const topY = 180;
     const positions: number[] = [];
-    const colors: number[] = [];
     const indices: number[] = [];
-    const bottomColor = new THREE.Color(this.weatherCurrent.fogColor);
-    const glowColor = new THREE.Color(STYLE.horizonGlow);
-    const color = new THREE.Color();
     for (let r = 0; r <= rows; r++) {
       const v = r / rows;
       const y = bottomY + (topY - bottomY) * v;
@@ -1390,11 +1519,6 @@ export class Renderer {
         const u = c / cols;
         const x = -RIDGE_HALF_WIDTH + width * u;
         positions.push(x, y, 760);
-        const center = 1 - Math.abs(u * 2 - 1);
-        const vertical = Math.pow(Math.sin(Math.PI * v), 0.8);
-        const glow = vertical * Math.pow(center, 1.4);
-        color.copy(bottomColor).lerp(glowColor, clamp(glow, 0, 1));
-        colors.push(color.r, color.g, color.b);
       }
     }
     const stride = cols + 1;
@@ -1409,12 +1533,14 @@ export class Renderer {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(new Float32Array(positions.length), 3));
     geo.setIndex(indices);
     const mat = new THREE.MeshBasicMaterial({
       vertexColors: true,
+      transparent: true,
+      opacity: 0.5,
       fog: false,
-      depthTest: false,
+      depthTest: true,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -1422,7 +1548,27 @@ export class Renderer {
     mesh.name = "horizon-glow";
     mesh.renderOrder = -925;
     mesh.frustumCulled = false;
+    this.paintHorizonGlow(mesh, this.weatherCurrent);
     return mesh;
+  }
+
+  /** 按天气重算地平线暖光带颜色：雾底到受光暖色（黄昏偏橙、暴雪偏低对比）。 */
+  private paintHorizonGlow(mesh: THREE.Mesh, tokens: WeatherTokens): void {
+    const position = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const colorAttr = mesh.geometry.getAttribute("color") as THREE.BufferAttribute;
+    const bottomColor = new THREE.Color(tokens.fogColor);
+    const glowColor = new THREE.Color(STYLE.horizonGlow).lerp(new THREE.Color(tokens.sunColor), 0.65);
+    const color = new THREE.Color();
+    for (let i = 0; i < position.count; i++) {
+      const u = clamp((position.getX(i) + RIDGE_HALF_WIDTH) / (RIDGE_HALF_WIDTH * 2), 0, 1);
+      const v = clamp((position.getY(i) + 40) / 220, 0, 1);
+      const center = 1 - Math.abs(u * 2 - 1);
+      const vertical = Math.pow(Math.sin(Math.PI * v), 0.8);
+      const glow = vertical * Math.pow(center, 1.4);
+      color.copy(bottomColor).lerp(glowColor, clamp(glow, 0, 1));
+      colorAttr.setXYZ(i, color.r, color.g, color.b);
+    }
+    colorAttr.needsUpdate = true;
   }
 
   private buildBlobShadow(): THREE.Mesh {
@@ -1844,6 +1990,57 @@ export class Renderer {
       caps.castShadow = false;
       caps.receiveShadow = this.profile.shadows;
       this.scene.add(caps);
+    }
+  }
+
+  /** 雪道两侧裸露岩壁与小型雪堆（专家意见 #3）：固定种子布置，仅渲染层，不参与碰撞。 */
+  private addExtraScenery(world: World): void {
+    const { walls, mounds } = sceneryExtraSpecs(world.seed);
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    if (walls.length > 0) {
+      const wallGeo = new THREE.DodecahedronGeometry(1, 0);
+      const wallMat = new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 0.95 });
+      const wallMesh = new THREE.InstancedMesh(wallGeo, wallMat, walls.length);
+      wallMesh.name = "rock-walls";
+      const rockDark = new THREE.Color(STYLE.rockDark);
+      const rockLight = new THREE.Color(STYLE.rockLight);
+      walls.forEach((wall, index) => {
+        dummy.position.set(wall.x, wall.y + wall.sy * 0.35, wall.z);
+        dummy.rotation.set(wall.tone * 0.8, wall.rot, wall.tone * 0.5);
+        dummy.scale.set(wall.sx, wall.sy, wall.sz);
+        dummy.updateMatrix();
+        wallMesh.setMatrixAt(index, dummy.matrix);
+        color.copy(rockDark).lerp(rockLight, wall.tone);
+        wallMesh.setColorAt(index, color);
+      });
+      wallMesh.instanceMatrix.needsUpdate = true;
+      if (wallMesh.instanceColor) wallMesh.instanceColor.needsUpdate = true;
+      wallMesh.castShadow = this.profile.shadows;
+      wallMesh.receiveShadow = this.profile.shadows;
+      this.scene.add(wallMesh);
+    }
+    if (mounds.length > 0) {
+      const moundGeo = new THREE.IcosahedronGeometry(1, 1);
+      const moundMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(STYLE.terrainSnowLight),
+        flatShading: true,
+        roughness: 0.88,
+      });
+      this.terrainMaterials.push(moundMat);
+      const moundMesh = new THREE.InstancedMesh(moundGeo, moundMat, mounds.length);
+      moundMesh.name = "snow-mounds";
+      mounds.forEach((mound, index) => {
+        dummy.position.set(mound.x, mound.y + mound.sy * 0.25, mound.z);
+        dummy.rotation.set(0, mound.rot, 0);
+        dummy.scale.set(mound.sx, mound.sy, mound.sz);
+        dummy.updateMatrix();
+        moundMesh.setMatrixAt(index, dummy.matrix);
+      });
+      moundMesh.instanceMatrix.needsUpdate = true;
+      moundMesh.castShadow = this.profile.shadows;
+      moundMesh.receiveShadow = this.profile.shadows;
+      this.scene.add(moundMesh);
     }
   }
 
@@ -2615,8 +2812,10 @@ export class Renderer {
     const endElapsed = Math.max(this.lastElapsed, 1);
     const startElapsed = endElapsed - poses[poses.length - 1].t - 0.5;
     const replayState: SkiState = { ...state };
-    this.trailHasLast = false;
-    this.trailDistance = 0;
+    // 每次回放从干净的特效状态与固定随机序列开始，重复调用结果一致。
+    this.resetEffects();
+    this.sprayLastLandings = replayState.landings;
+    this.sprayPrevAirTime = 0;
     let prevT = Number.NEGATIVE_INFINITY;
     for (const pose of poses) {
       const groundY = heightAt(pose.x, pose.z);
