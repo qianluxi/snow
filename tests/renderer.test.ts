@@ -33,6 +33,7 @@ import {
   sprayTailOffset,
   sprayTailSide,
   sprayVisual,
+  sunOffsetForWeather,
   terrainColorFactors,
   terrainGroomedHeight,
   terrainNormalBytes,
@@ -295,6 +296,7 @@ test("天气预设：day 低/中档 token 解析正确，四组预设颜色/雾�
     assert.ok(tokens.snowOpacity > 0 && tokens.snowOpacity <= 1);
     assert.ok(tokens.snowSizeScale > 0);
     assert.ok(tokens.snowDensity > 0 && tokens.snowDensity <= 1, `${preset}.snowDensity 应在 (0,1]`);
+    assert.ok(tokens.sunHeightScale > 0.25 && tokens.sunHeightScale <= 1.5, `${preset}.sunHeightScale 越界`);
   }
 
   const dayLow = resolveWeatherTokens("day", "low");
@@ -320,6 +322,25 @@ test("天气预设：day 低/中档 token 解析正确，四组预设颜色/雾�
   assert.equal(dusk.sunIntensity, 1.7);
   const dawn = resolveWeatherTokens("dawn", "high");
   assert.equal(dawn.sunIntensity, 1.8);
+});
+
+test("天气太阳高度：白天最高、黄昏最低斜、暴雪偏平缓且偏移夹取安全", () => {
+  const day = resolveWeatherTokens("day", "med");
+  const dusk = resolveWeatherTokens("dusk", "high");
+  const dawn = resolveWeatherTokens("dawn", "high");
+  const snow = resolveWeatherTokens("snow", "high");
+  assert.ok(dusk.sunHeightScale < day.sunHeightScale, "黄昏太阳应更低斜");
+  assert.ok(dawn.sunHeightScale < day.sunHeightScale && dawn.sunHeightScale > dusk.sunHeightScale);
+  assert.ok(snow.sunHeightScale < day.sunHeightScale && snow.sunHeightScale > dusk.sunHeightScale, "暴雪偏平缓但不如黄昏低");
+  const dayOffset = sunOffsetForWeather(day.sunHeightScale);
+  const duskOffset = sunOffsetForWeather(dusk.sunHeightScale);
+  assert.deepEqual(dayOffset, { x: -70, y: 140, z: -50 });
+  assert.ok(duskOffset.y < dayOffset.y);
+  assert.equal(duskOffset.x, dayOffset.x);
+  assert.equal(duskOffset.z, dayOffset.z);
+  assert.equal(sunOffsetForWeather(Number.NaN).y, 140, "非法缩放按 1 处理");
+  assert.equal(sunOffsetForWeather(99).y, 210, "上限夹取 1.5");
+  assert.equal(sunOffsetForWeather(-1).y, 35, "下限夹取 0.25");
 });
 
 test("暴雪天气雪粒密度：暴雪最密、晴天最稀疏且各预设不同", () => {

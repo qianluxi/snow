@@ -138,6 +138,8 @@ export interface WeatherTokens extends LightTokens {
   snowSizeScale: number;
   /** 可见雪粒比例（0–1，专家意见 #6：暴雪更密集，晴天更稀疏）。 */
   snowDensity: number;
+  /** 太阳高度缩放（1=白天；黄昏/清晨更低斜，产生暖色边缘与更长阴影；暴雪偏平缓）。 */
+  sunHeightScale: number;
 }
 
 /**
@@ -163,6 +165,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     snowOpacity: 0.72,
     snowSizeScale: 1,
     snowDensity: 0.72,
+    sunHeightScale: 1,
   },
   dusk: {
     skyZenith: "#35578c",
@@ -182,6 +185,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     snowOpacity: 0.72,
     snowSizeScale: 1,
     snowDensity: 0.8,
+    sunHeightScale: 0.45,
   },
   dawn: {
     skyZenith: "#5d86b8",
@@ -201,6 +205,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     snowOpacity: 0.72,
     snowSizeScale: 1,
     snowDensity: 0.84,
+    sunHeightScale: 0.62,
   },
   snow: {
     skyZenith: "#7f98b2",
@@ -220,6 +225,7 @@ export const SKY_PRESETS: Record<WeatherPreset, WeatherTokens> = {
     snowOpacity: 0.95,
     snowSizeScale: 1.25,
     snowDensity: 1,
+    sunHeightScale: 0.85,
   },
 };
 

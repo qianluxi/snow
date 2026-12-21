@@ -45,6 +45,18 @@ const TERRAIN_STEP = 2;
 
 const SUN_OFFSET = new THREE.Vector3(-70, 140, -50);
 const SUN_DIRECTION = SUN_OFFSET.clone().normalize();
+
+export interface SunOffset {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** 纯函数：按天气太阳高度缩放计算方向光偏移（黄昏/清晨更低斜，暴雪更平缓）。 */
+export function sunOffsetForWeather(sunHeightScale: number): SunOffset {
+  const scale = clamp(Number.isFinite(sunHeightScale) ? sunHeightScale : 1, 0.25, 1.5);
+  return { x: SUN_OFFSET.x, y: SUN_OFFSET.y * scale, z: SUN_OFFSET.z };
+}
 const UP = new THREE.Vector3(0, 1, 0);
 const SNOW_RNG_SEED = 0xc0ffee;
 const SPRAY_RNG_SEED = 0x5eed5;
@@ -907,6 +919,7 @@ function lerpWeather(from: WeatherTokens, to: WeatherTokens, t: number, out: Wea
   out.snowOpacity = lerp(from.snowOpacity, to.snowOpacity, t);
   out.snowSizeScale = lerp(from.snowSizeScale, to.snowSizeScale, t);
   out.snowDensity = lerp(from.snowDensity, to.snowDensity, t);
+  out.sunHeightScale = lerp(from.sunHeightScale, to.sunHeightScale, t);
 }
 
 export interface SnowRendererStats {
@@ -1175,7 +1188,8 @@ export class Renderer {
     this.scene.add(this.hemi);
 
     this.sun = new THREE.DirectionalLight(lightTokens.sunColor, lightTokens.sunIntensity);
-    this.sun.position.copy(SUN_OFFSET);
+    const initialSun = sunOffsetForWeather(lightTokens.sunHeightScale);
+    this.sun.position.set(initialSun.x, initialSun.y, initialSun.z);
     this.scene.add(this.sun);
     if (this.profile.shadows) {
       this.sun.castShadow = true;
@@ -1648,7 +1662,8 @@ export class Renderer {
     if (!this.profile.shadows) return;
     this.sunTarget.set(state.x, state.y, state.z + 6);
     this.sun.target.position.copy(this.sunTarget);
-    this.sun.position.copy(this.sunTarget).add(SUN_OFFSET);
+    const offset = sunOffsetForWeather(this.weatherCurrent.sunHeightScale);
+    this.sun.position.set(this.sunTarget.x + offset.x, this.sunTarget.y + offset.y, this.sunTarget.z + offset.z);
     this.sun.target.updateMatrixWorld();
     this.sun.updateMatrixWorld();
     this.sun.shadow.needsUpdate = true;
@@ -2947,7 +2962,8 @@ export class Renderer {
     if (!this.profile.shadows) return;
     this.sunTarget.set(state.x, state.y, state.z + 6);
     this.sun.target.position.copy(this.sunTarget);
-    this.sun.position.copy(this.sunTarget).add(SUN_OFFSET);
+    const offset = sunOffsetForWeather(this.weatherCurrent.sunHeightScale);
+    this.sun.position.set(this.sunTarget.x + offset.x, this.sunTarget.y + offset.y, this.sunTarget.z + offset.z);
     this.sun.target.updateMatrixWorld();
     this.sun.updateMatrixWorld();
   }
