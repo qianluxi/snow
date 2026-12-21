@@ -345,11 +345,26 @@ export function landingMistCount(prevAirTime: number): number {
   return Math.round(clamp(4 + air * 5, 4, 10));
 }
 
-/** 纯函数：刻滑喷雪扇形参数。edge 决定扇形偏向，r∈[0,1) 为随机数，产生 ±0.8 的扇面扩散。 */
+/**
+ * 纯函数：刻滑喷雪扇形参数。edge 决定扇形中心偏向（±1.1），r∈[0,1) 独立驱动 ±0.8 的扇面扩散，
+ * 左右扇形关于中线对称（不能用同一个 r 同时驱动偏向与扩散，否则一侧扇面会退化成单方向）。
+ */
 export function sprayFanCone(edge: number, r: number): { lateral: number; spread: number } {
   const e = clamp(Number.isFinite(edge) ? edge : 0, -1, 1);
   const t = clamp(Number.isFinite(r) ? r : 0.5, 0, 1);
-  return { lateral: e * (1.1 + t * 1.5), spread: (t - 0.5) * 1.6 };
+  return { lateral: e * 1.1, spread: (t - 0.5) * 1.6 };
+}
+
+/** 纯函数：喷雪左右板尾交替序号（偶数→右 +1，奇数→左 -1），非有限值按 0 处理。 */
+export function sprayTailSide(sequence: number): number {
+  const n = Number.isFinite(sequence) ? Math.floor(sequence) : 0;
+  return ((n % 2) + 2) % 2 === 0 ? 1 : -1;
+}
+
+/** 纯函数：板尾发射横向偏移（m）= 左右板尾交替 ±TRAIL_OFFSET + 随 edge 符号翻转的压刃偏置。 */
+export function sprayTailOffset(sequence: number, edge: number): number {
+  const e = clamp(Number.isFinite(edge) ? edge : 0, -1, 1);
+  return sprayTailSide(sequence) * TRAIL_OFFSET + e * 0.12;
 }
 
 export interface CloudPuffSpec {
@@ -730,6 +745,7 @@ export class Renderer {
   private readonly sprayRng: () => number;
   private sprayCursor = 0;
   private sprayAccum = 0;
+  private sprayTailSequence = 0;
   private sprayLastLandings = 0;
   private sprayPrevAirTime = 0;
 
@@ -2265,9 +2281,9 @@ export class Renderer {
         const back = -(0.4 + this.sprayRng() * 0.4);
         const up = Math.min(3.2, 1.2 + 0.08 * speed) * (0.85 + this.sprayRng() * 0.3);
         const life = 0.35 + this.sprayRng() * 0.35;
-        // 交替从左右板尾发射，扇形雪粉紧贴两块雪板的侧后方。
-        const tailSide = i % 2 === 0 ? 1 : -1;
-        const offset = tailSide * TRAIL_OFFSET + state.edge * 0.12;
+        // 跨帧持久序号交替从左右板尾发射，扇形雪粉紧贴两块雪板的侧后方（按帧内 i 交替会在每帧只喷 1 粒时永远只喷右板）。
+        const offset = sprayTailOffset(this.sprayTailSequence, state.edge);
+        this.sprayTailSequence += 1;
         // 扇形雪粉：在雪板侧后方以锥形扇面喷出，而不是固定单方向圆点。
         this.emitSpray(
           state.x - fx * 0.8 + rx * offset,

@@ -18,6 +18,8 @@ import {
   rockVariantIndex,
   sprayEmissionRate,
   sprayFanCone,
+  sprayTailOffset,
+  sprayTailSide,
   terrainColorFactors,
   terrainNormalBytes,
   terrainRoughnessBytes,
@@ -352,4 +354,34 @@ test("HUD 动态仪表映射：换刃/重心数值、左右填充位置与正负
   assert.deepEqual(meterVisual(-9), meterVisual(-1), "超界应夹取到 -1");
   assert.deepEqual(meterVisual(Number.NaN), meterVisual(0), "非有限值应按 0 处理");
   assert.deepEqual(meterVisual(Number.POSITIVE_INFINITY), meterVisual(0));
+});
+
+test("刻滑喷雪扇形：左右关于中线对称展开，r 独立驱动 ±0.8 扇面", () => {
+  for (let r = 0; r <= 1; r += 0.25) {
+    const right = sprayFanCone(1, r);
+    const left = sprayFanCone(-1, 1 - r);
+    const rightDir = right.lateral + right.spread;
+    const leftDir = left.lateral + left.spread;
+    assert.ok(rightDir > 0 && leftDir < 0);
+    assert.ok(Math.abs(rightDir + leftDir) < 1e-12, `左右扇形应关于中线镜像对称: r=${r}`);
+  }
+  const r0 = sprayFanCone(1, 0);
+  const r1 = sprayFanCone(1, 1);
+  assert.ok(Math.abs(r1.lateral + r1.spread - (r0.lateral + r0.spread) - 1.6) < 1e-12, "扇面全宽应为 1.6");
+  assert.deepEqual(sprayFanCone(Number.NaN, Number.NaN), { lateral: 0, spread: 0 });
+});
+
+test("喷雪左右板尾交替：序号跨帧连续交替，压刃偏置随 edge 翻转", () => {
+  assert.equal(sprayTailSide(0), 1);
+  assert.equal(sprayTailSide(1), -1);
+  assert.equal(sprayTailSide(2), 1);
+  assert.equal(sprayTailSide(-1), -1);
+  assert.equal(sprayTailSide(Number.NaN), 1);
+  assert.ok(sprayTailOffset(0, 0) > 0 && sprayTailOffset(1, 0) < 0, "相邻序号应交替左右板尾");
+  assert.ok(Math.abs(sprayTailOffset(0, 0) + sprayTailOffset(1, 0)) < 1e-12);
+  for (let seq = 0; seq < 8; seq++) {
+    assert.ok(sprayTailOffset(seq, 1) > sprayTailOffset(seq, -1), "edge=+1 相对 edge=-1 应整体偏向另一侧");
+  }
+  assert.ok(sprayTailOffset(2, 1) > 0 && sprayTailOffset(3, 1) < 0, "连续两粒应分别来自左右板尾");
+  assert.equal(sprayTailOffset(0, Number.NaN), sprayTailOffset(0, 0));
 });
