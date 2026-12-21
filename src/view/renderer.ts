@@ -416,6 +416,31 @@ export function landingMistCount(prevAirTime: number): number {
   return Math.round(clamp(4 + air * 5, 4, 10));
 }
 
+export interface LandingEffectSpec {
+  radial: number;
+  mist: number;
+  back: number;
+  backSpeed: number;
+  lateralSpread: number;
+}
+
+/**
+ * 纯函数：落地雪爆参数（专家意见 #5：短时雪雾扩散 + 向后喷射）。
+ * 滞空越久、落地速度越快，向后喷射的雪粉束越多、越快、扇形越宽；非有限输入安全回落。
+ */
+export function landingEffectSpec(prevAirTime: number, impactSpeed: number): LandingEffectSpec {
+  const air = Math.max(0, Number.isFinite(prevAirTime) ? prevAirTime : 0);
+  const speed = Math.max(0, Number.isFinite(impactSpeed) ? impactSpeed : 0);
+  const back = Math.round(clamp(4 + air * 8 + Math.min(speed, 30) * 0.08, 4, 12));
+  return {
+    radial: landingSprayCount(prevAirTime),
+    mist: landingMistCount(prevAirTime),
+    back,
+    backSpeed: 2.2 + Math.min(speed, 30) * 0.04 + Math.min(air, 1) * 0.4,
+    lateralSpread: clamp(0.55 + air * 0.3 + speed * 0.005, 0.55, 1),
+  };
+}
+
 /**
  * 纯函数：刻滑喷雪扇形参数。edge 决定扇形中心偏向（±1.1），r∈[0,1) 独立驱动 ±0.8 的扇面扩散；
  * 扩散符号随 edge 翻转，同一 r 下左右方向严格互为相反数（真正关于中线镜像，而非仅统计分布对称）。
@@ -2696,7 +2721,8 @@ export class Renderer {
 
     if (state.landings > this.sprayLastLandings) {
       this.sprayLastLandings = state.landings;
-      const count = landingSprayCount(this.sprayPrevAirTime);
+      const landingEffect = landingEffectSpec(this.sprayPrevAirTime, speed);
+      const count = landingEffect.radial;
       for (let i = 0; i < count; i++) {
         const angle = this.sprayRng() * Math.PI * 2;
         const horizontal = this.sprayRng() * 1.6;
@@ -2713,7 +2739,7 @@ export class Renderer {
         );
       }
       // 落地雪雾：低矮、向外扩散的短时雪雾。
-      const mist = landingMistCount(this.sprayPrevAirTime);
+      const mist = landingEffect.mist;
       for (let i = 0; i < mist; i++) {
         const angle = this.sprayRng() * Math.PI * 2;
         const horizontal = 1.4 + this.sprayRng() * 2.2;
@@ -2729,10 +2755,10 @@ export class Renderer {
           life,
         );
       }
-      // 向后喷射：沿雪板前进反方向喷出的雪粉束。
-      for (let i = 0; i < 8; i++) {
-        const back = 2.2 + this.sprayRng() * 2.4;
-        const lateral = (this.sprayRng() - 0.5) * 1.6;
+      // 向后喷射：沿雪板前进反方向喷出的雪粉束，数量/速度/扇宽随滞空与落地速度增强。
+      for (let i = 0; i < landingEffect.back; i++) {
+        const back = landingEffect.backSpeed + this.sprayRng() * 2.4;
+        const lateral = (this.sprayRng() - 0.5) * 1.6 * landingEffect.lateralSpread;
         const life = 0.45 + this.sprayRng() * 0.3;
         this.emitSpray(
           state.x - fx * 0.4 + rx * (this.sprayRng() - 0.5) * 0.5,

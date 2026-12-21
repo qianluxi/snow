@@ -9,6 +9,7 @@ import {
   createTerrainHeightField,
   deterministicReplayPoses,
   landingCompressionForTimer,
+  landingEffectSpec,
   landingMistCount,
   landingScaleForTimer,
   landingSprayCount,
@@ -535,6 +536,23 @@ test("HUD 动态仪表映射：换刃/重心数值、左右填充位置与正负
   assert.deepEqual(meterVisual(-9), meterVisual(-1), "超界应夹取到 -1");
   assert.deepEqual(meterVisual(Number.NaN), meterVisual(0), "非有限值应按 0 处理");
   assert.deepEqual(meterVisual(Number.POSITIVE_INFINITY), meterVisual(0));
+});
+
+test("落地雪爆参数：随滞空与落地速度增强并向安全边界夹取", () => {
+  const small = landingEffectSpec(0.05, 4);
+  const big = landingEffectSpec(1.2, 26);
+  assert.equal(small.radial, landingSprayCount(0.05));
+  assert.equal(small.mist, landingMistCount(0.05));
+  assert.equal(big.radial, landingSprayCount(1.2));
+  assert.equal(big.mist, landingMistCount(1.2));
+  assert.ok(big.back > small.back, "高滞空/高速落地应有更多后喷雪粉");
+  assert.ok(big.back >= 4 && big.back <= 12);
+  assert.ok(big.backSpeed > small.backSpeed);
+  assert.ok(big.lateralSpread >= small.lateralSpread && big.lateralSpread <= 1);
+  assert.ok(small.lateralSpread >= 0.55 && small.lateralSpread <= 1);
+  const bad = landingEffectSpec(Number.NaN, Number.POSITIVE_INFINITY);
+  assert.ok(Number.isFinite(bad.back + bad.backSpeed + bad.lateralSpread));
+  assert.ok(bad.back >= 4 && bad.back <= 12 && bad.lateralSpread <= 1);
 });
 
 test("喷雪粒子雪粉视觉：随寿命衰减缩小变淡，非有限输入安全", () => {
