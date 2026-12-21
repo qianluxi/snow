@@ -8,6 +8,7 @@ import {
   cloudPuffSpecs,
   createTerrainHeightField,
   deterministicReplayPoses,
+  landingCompressionForTimer,
   landingMistCount,
   landingScaleForTimer,
   landingSprayCount,
@@ -73,6 +74,30 @@ test("poseTargets：直立/压刃/重心/腾空姿态参数符合方案", () => 
   assert.ok(Math.abs(air.scaleY - 1.03) < 1e-12);
   assert.ok(Math.abs(air.pitch + 0.15) < 1e-12);
   assert.ok(Math.abs(air.torsoPitch + 0.25) < 1e-12);
+});
+
+test("滑雪者姿态细化：起跳收腿、落地膝缓冲、转弯雪杖自然摆动", () => {
+  const grounded = poseTargets({ edge: 0.4, weight: 0, grounded: true }, 0.6);
+  const air = poseTargets({ edge: 0.4, weight: 0, grounded: false }, 0.6);
+  assert.ok(air.legL > grounded.legL && air.legR > grounded.legR, "腾空应比接地收腿更明显");
+
+  const normal = poseTargets({ edge: 0, weight: 0, grounded: true }, 0);
+  const landed = poseTargets({ edge: 0, weight: 0, grounded: true }, 0, 1);
+  assert.ok(landed.legL > normal.legL && landed.legR > normal.legR, "落地应加深膝盖弯曲");
+  assert.ok(landed.torsoPitch > normal.torsoPitch, "落地应增加躯干前倾缓冲");
+  assert.ok(landed.forearmL < normal.forearmL && landed.forearmR < normal.forearmR);
+  assert.deepEqual(poseTargets({ edge: 0, weight: 0, grounded: true }, 0, Number.NaN), normal, "非有限落地强度按 0 处理");
+
+  const t1 = poseTargets({ edge: 0, weight: 0, grounded: true }, 0.6);
+  const t2 = poseTargets({ edge: 0, weight: 0, grounded: true }, 1.8);
+  assert.notEqual(t1.armL, t2.armL, "雪杖应随时间自然摆动");
+  assert.ok(Math.abs((t1.armL - 0.35) + (t1.armR - 0.35)) < 1e-12, "左右雪杖摆动应反向对称");
+
+  assert.equal(landingCompressionForTimer(0), 0);
+  assert.equal(landingCompressionForTimer(-0.1), 0);
+  assert.equal(landingCompressionForTimer(0.25), 1);
+  assert.equal(landingCompressionForTimer(0.5), 1, "超出恢复时长按最大压缩夹取");
+  assert.ok(Math.abs(landingCompressionForTimer(0.125) - 0.5) < 1e-12);
 });
 
 test("polePlantDue：仅接地且 edge 过零 ±0.05、间隔 ≥0.4 s 触发", () => {

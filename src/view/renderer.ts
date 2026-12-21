@@ -330,26 +330,33 @@ export interface PoseTargets {
   legR: number;
 }
 
-/** 纯函数：根据滑行状态给出骑手各关节目标角（P0-2 + P2-1）。 */
-export function poseTargets(state: PoseInput, time: number): PoseTargets {
+/**
+ * 纯函数：根据滑行状态与落地压缩强度给出骑手各关节目标角（P0-2 + P2-1）。
+ * landingCompression∈[0,1]：1 为刚落地最大压缩，额外加深膝盖弯曲/躯干前倾/雪杖前摆；
+ * 腾空时双腿收起；转弯时雪杖随时间与压刃自然前后摆动。
+ */
+export function poseTargets(state: PoseInput, time: number, landingCompression = 0): PoseTargets {
   const edge = clamp(Number.isFinite(state.edge) ? state.edge : 0, -1, 1);
   const weight = clamp(Number.isFinite(state.weight) ? state.weight : 0, -1, 1);
   const grounded = state.grounded === true;
+  const landing = clamp(Number.isFinite(landingCompression) ? landingCompression : 0, 0, 1);
   const forwardWeight = Math.max(0, weight);
   const lean = leanTarget(edge) * 1.5;
   const pitch = grounded ? 0.06 + 0.10 * forwardWeight : -0.15;
   const scaleY = grounded ? 1 - forwardWeight * 0.10 - Math.abs(edge) * 0.04 : 1.03;
   const skiRoll = edge * 0.42;
-  const torsoPitch = grounded ? 0.15 + 0.25 * forwardWeight : -0.25;
+  const torsoPitch = (grounded ? 0.15 + 0.25 * forwardWeight : -0.25) + landing * 0.12;
   const upperLean = -edge * 0.15;
   const headPitch = grounded ? -torsoPitch * 0.4 : 0.1;
   const bob = Math.sin(time * 5.5) * 0.06 * Math.abs(edge);
-  const armL = (grounded ? 0.35 : 0.85) - edge * 0.25 + bob;
-  const armR = (grounded ? 0.35 : 0.85) + edge * 0.25 - bob;
-  const forearmL = -0.75 + edge * 0.15;
-  const forearmR = -0.75 - edge * 0.15;
-  const legL = grounded ? 0.3 * forwardWeight + 0.08 * Math.abs(edge) : 0.5;
-  const legR = grounded ? 0.3 * forwardWeight - 0.08 * Math.abs(edge) : 0.5;
+  const poleSwing = Math.sin(time * 2.6) * (0.04 + 0.1 * Math.abs(edge));
+  const armL = (grounded ? 0.35 : 0.85) - edge * 0.25 + bob + poleSwing - landing * 0.2;
+  const armR = (grounded ? 0.35 : 0.85) + edge * 0.25 - bob - poleSwing - landing * 0.2;
+  const forearmL = -0.75 + edge * 0.15 - landing * 0.18;
+  const forearmR = -0.75 - edge * 0.15 - landing * 0.18;
+  const airTuck = grounded ? 0 : 0.62;
+  const legL = (grounded ? 0.3 * forwardWeight + 0.08 * Math.abs(edge) : airTuck) + landing * 0.38;
+  const legR = (grounded ? 0.3 * forwardWeight - 0.08 * Math.abs(edge) : airTuck) + landing * 0.38;
   return { lean, pitch, scaleY, skiRoll, torsoPitch, upperLean, headPitch, armL, armR, forearmL, forearmR, legL, legR };
 }
 
@@ -565,6 +572,12 @@ export function landingScaleForTimer(timer: number): number {
   if (!(timer > 0)) return 1;
   const remaining = Math.min(timer, 0.25);
   return lerp(0.86, 1, 1 - remaining / 0.25);
+}
+
+/** 纯函数：落地膝盖缓冲强度 [0,1]，刚落地（timer≥0.25）为 1，恢复结束为 0。 */
+export function landingCompressionForTimer(timer: number): number {
+  if (!(timer > 0)) return 0;
+  return clamp(Math.min(timer, 0.25) / 0.25, 0, 1);
 }
 
 export interface TerrainColorFactors {
@@ -2384,7 +2397,8 @@ export class Renderer {
       this.plantTimer = Math.max(0, this.plantTimer - safeDt);
       this.prevEdge = state.edge;
     }
-    const pose = poseTargets(state, this.poseTime);
+    const landingCompression = landingCompressionForTimer(this.landingTimer);
+    const pose = poseTargets(state, this.poseTime, landingCompression);
     const plant = this.plantTimer > 0 ? Math.sin(Math.PI * (1 - this.plantTimer / 0.18)) : 0;
     const landingScale = landingScaleForTimer(this.landingTimer);
     const targetScaleY = Math.min(pose.scaleY, landingScale);
