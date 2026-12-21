@@ -19,7 +19,9 @@ import {
   ridgeHeightAt,
   rockVariantIndex,
   sceneryExtraSpecs,
+  snowStreakAngle,
   snowSurfaceFbm,
+  snowflakeDrift,
   sprayEmissionRate,
   sprayFanCone,
   sprayTailOffset,
@@ -134,6 +136,24 @@ test("terrainColorFactors：多频雪包与迎光项都在 [0,1] 且产生方向
   const shade = terrainColorFactors(10, 100, -sun.x / len, -sun.y / len, -sun.z / len);
   assert.ok(lit.facing > shade.facing);
   assert.ok(lit.mix > shade.mix, "迎光面应比背光面更亮");
+});
+
+test("雪花运动方向与短线倾角：漂移分解确定、左右倾角对称且速度衰减", () => {
+  const a = snowflakeDrift(Math.PI / 2, 0.8);
+  assert.ok(Math.abs(a.driftX - 0.8) < 1e-12 && Math.abs(a.driftZ) < 1e-12);
+  const b = snowflakeDrift(0, 0.5);
+  assert.ok(Math.abs(b.driftX) < 1e-12 && Math.abs(b.driftZ - 0.5) < 1e-12);
+  const bad = snowflakeDrift(Number.NaN, Number.NaN);
+  assert.deepEqual(bad, { driftX: 0, driftZ: 0 });
+
+  assert.equal(snowStreakAngle(0, 1.5), 0);
+  const right = snowStreakAngle(0.6, 1.5);
+  const left = snowStreakAngle(-0.6, 1.5);
+  assert.ok(right < 0 && left > 0);
+  assert.ok(Math.abs(right + left) < 1e-12, "左右漂移短线倾角应镜像");
+  assert.ok(Math.abs(right) <= 0.6 && Math.abs(left) <= 0.6);
+  assert.ok(Math.abs(snowStreakAngle(0.6, 3.0)) < Math.abs(right), "下落越快倾角越小");
+  assert.ok(Number.isFinite(snowStreakAngle(Number.NaN, Number.POSITIVE_INFINITY)));
 });
 
 test("雪面 FBM 与风吹雪脊：确定、范围合法、非退化且有方向性变化", () => {

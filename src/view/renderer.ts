@@ -85,6 +85,23 @@ interface Snowflake {
   size: number;
   opacity: number;
   streak: number;
+  streakAngle: number;
+  streakStretch: number;
+}
+
+/** 纯函数：雪花漂移速度分量（按漂移角分解，非有限输入安全回落）。 */
+export function snowflakeDrift(driftAngle: number, driftSpeed: number): { driftX: number; driftZ: number } {
+  const angle = Number.isFinite(driftAngle) ? driftAngle : 0;
+  const speed = Math.max(0, Number.isFinite(driftSpeed) ? driftSpeed : 0);
+  return { driftX: Math.sin(angle) * speed, driftZ: Math.cos(angle) * speed };
+}
+
+/** 纯函数：近景雪花短线倾角（rad），由水平漂移与下落速度决定，限制在 ±0.6 rad。 */
+export function snowStreakAngle(driftX: number, fallSpeed: number): number {
+  const dx = Number.isFinite(driftX) ? driftX : 0;
+  const speed = Math.max(0.2, Number.isFinite(fallSpeed) ? fallSpeed : 1.2);
+  const angle = clamp(Math.atan2(-dx, speed), -0.6, 0.6);
+  return angle === 0 ? 0 : angle;
 }
 
 interface SprayParticle {
@@ -1118,31 +1135,48 @@ export class Renderer {
     const snowSizes = new Float32Array(this.snowCount);
     const snowOpacities = new Float32Array(this.snowCount);
     const snowStreaks = new Float32Array(this.snowCount);
+    const snowAngles = new Float32Array(this.snowCount);
+    const snowStretches = new Float32Array(this.snowCount);
     for (let i = 0; i < this.snowCount; i++) {
       const driftAngle = this.snowRng() * Math.PI * 2;
       const driftSpeed = 0.2 + this.snowRng() * 0.9;
+      const x = (this.snowRng() * 2 - 1) * 45;
+      const y = this.snowRng() * 26;
+      const z = (this.snowRng() * 2 - 1) * 45;
+      const speed = 1.2 + this.snowRng() * 1.6;
+      const phase = this.snowRng() * Math.PI * 2;
+      const drift = snowflakeDrift(driftAngle, driftSpeed);
+      const size = 0.55 + this.snowRng() * 1.05;
+      const opacity = 0.42 + this.snowRng() * 0.58;
+      const streak = this.snowRng() < 0.28 ? 1 : 0;
       const flake: Snowflake = {
-        x: (this.snowRng() * 2 - 1) * 45,
-        y: this.snowRng() * 26,
-        z: (this.snowRng() * 2 - 1) * 45,
-        speed: 1.2 + this.snowRng() * 1.6,
-        phase: this.snowRng() * Math.PI * 2,
-        driftX: Math.sin(driftAngle) * driftSpeed,
-        driftZ: Math.cos(driftAngle) * driftSpeed,
-        size: 0.55 + this.snowRng() * 1.05,
-        opacity: 0.42 + this.snowRng() * 0.58,
-        streak: this.snowRng() < 0.28 ? 1 : 0,
+        x,
+        y,
+        z,
+        speed,
+        phase,
+        driftX: drift.driftX,
+        driftZ: drift.driftZ,
+        size,
+        opacity,
+        streak,
+        streakAngle: snowStreakAngle(drift.driftX, speed),
+        streakStretch: streak ? 1.8 + clamp(speed / 2.8, 0, 1) * 0.9 : 1,
       };
       this.snowData.push(flake);
       snowSizes[i] = flake.size;
       snowOpacities[i] = flake.opacity;
       snowStreaks[i] = flake.streak;
+      snowAngles[i] = flake.streakAngle;
+      snowStretches[i] = flake.streakStretch;
     }
     const snowGeo = new THREE.BufferGeometry();
     snowGeo.setAttribute("position", new THREE.BufferAttribute(this.snowPositions, 3));
     snowGeo.setAttribute("aSize", new THREE.BufferAttribute(snowSizes, 1));
     snowGeo.setAttribute("aOpacity", new THREE.BufferAttribute(snowOpacities, 1));
     snowGeo.setAttribute("aStreak", new THREE.BufferAttribute(snowStreaks, 1));
+    snowGeo.setAttribute("aAngle", new THREE.BufferAttribute(snowAngles, 1));
+    snowGeo.setAttribute("aStretch", new THREE.BufferAttribute(snowStretches, 1));
     const flakeTexture = createFlakeTexture();
     this.snowMaterial = new THREE.ShaderMaterial({
       uniforms: {
@@ -1155,10 +1189,13 @@ export class Renderer {
         attribute float aSize;
         attribute float aOpacity;
         attribute float aStreak;
+        attribute float aAngle;
+        attribute float aStretch;
         uniform float uSize;
         uniform float uScale;
         varying float vOpacity;
         varying float vStreak;
+        varying float vAngle;
         void main() {
           vOpacity = aOpacity;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
@@ -1166,7 +1203,8 @@ export class Renderer {
           // 只有靠近相机的雪花才拉成短线状，远景仍保持圆点。
           float nearCamera = step(-mv.z, 16.0);
           vStreak = aStreak * nearCamera;
-          float stretch = mix(1.0, 2.4, step(0.5, vStreak));
+          vAngle = aAngle * nearCamera;
+          float stretch = mix(1.0, aStretch, step(0.5, vStreak));
           gl_PointSize = uSize * aSize * stretch * (uScale / max(1.0, -mv.z));
         }
       `,
@@ -1175,12 +1213,16 @@ export class Renderer {
         uniform float uOpacity;
         varying float vOpacity;
         varying float vStreak;
+        varying float vAngle;
         void main() {
           vec2 pc = gl_PointCoord - 0.5;
           float alpha;
           if (vStreak > 0.5) {
-            float thin = 1.0 - smoothstep(0.04, 0.16, abs(pc.x));
-            float ends = 1.0 - smoothstep(0.28, 0.5, abs(pc.y));
+            float ca = cos(vAngle);
+            float sa = sin(vAngle);
+            vec2 q = vec2(pc.x * ca + pc.y * sa, -pc.x * sa + pc.y * ca);
+            float thin = 1.0 - smoothstep(0.04, 0.16, abs(q.x));
+            float ends = 1.0 - smoothstep(0.28, 0.5, abs(q.y));
             alpha = thin * ends;
           } else {
             alpha = 1.0 - smoothstep(0.18, 0.5, length(pc));
