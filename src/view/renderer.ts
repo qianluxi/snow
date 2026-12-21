@@ -352,6 +352,32 @@ export function sprayFanCone(edge: number, r: number): { lateral: number; spread
   return { lateral: e * (1.1 + t * 1.5), spread: (t - 0.5) * 1.6 };
 }
 
+export interface CloudPuffSpec {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+}
+
+/** 纯函数：远山上方 7 团低多边形薄云（专家意见 #1：少量云层/薄雾）。 */
+export function cloudPuffSpecs(seed = 0x5c10d): CloudPuffSpec[] {
+  const rng = mulberry32(seed);
+  const puffs: CloudPuffSpec[] = [];
+  for (let i = 0; i < 7; i++) {
+    puffs.push({
+      x: -760 + (1520 / 6) * i + (rng() - 0.5) * 120,
+      y: 118 + rng() * 58,
+      z: 730 + rng() * 30,
+      sx: 70 + rng() * 55,
+      sy: 11 + rng() * 10,
+      sz: 28 + rng() * 18,
+    });
+  }
+  return puffs;
+}
+
 export interface ReplayPose {
   t: number;
   x: number;
@@ -678,6 +704,8 @@ export class Renderer {
   private readonly ridgeMeshes: THREE.Mesh[] = [];
   private readonly terrainMaterials: THREE.MeshStandardMaterial[] = [];
   private readonly horizonGlow: THREE.Mesh;
+  private readonly cloudLayer: THREE.Group;
+  private cloudMaterial!: THREE.MeshBasicMaterial;
   private readonly blobShadow: THREE.Mesh;
   private readonly tmpNormal = new THREE.Vector3();
   private composer: EffectComposer | null = null;
@@ -868,6 +896,8 @@ export class Renderer {
     }
     this.horizonGlow = this.buildHorizonGlow();
     this.scene.add(this.horizonGlow);
+    this.cloudLayer = this.buildCloudLayer();
+    this.scene.add(this.cloudLayer);
 
     this.scene.add(this.buildTerrain());
     this.scene.add(this.buildTerrainSkirts());
@@ -936,10 +966,12 @@ export class Renderer {
         varying float vStreak;
         void main() {
           vOpacity = aOpacity;
-          vStreak = aStreak;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           gl_Position = projectionMatrix * mv;
-          float stretch = mix(1.0, 2.4, step(0.5, aStreak));
+          // 只有靠近相机的雪花才拉成短线状，远景仍保持圆点。
+          float nearCamera = step(-mv.z, 16.0);
+          vStreak = aStreak * nearCamera;
+          float stretch = mix(1.0, 2.4, step(0.5, vStreak));
           gl_PointSize = uSize * aSize * stretch * (uScale / max(1.0, -mv.z));
         }
       `,
@@ -1130,6 +1162,12 @@ export class Renderer {
     this.fill.intensity = tokens.fillIntensity;
     this.updateSkyColors(tokens.skyZenith, tokens.skyHorizon, tokens.skyNadir);
     for (const mat of this.terrainMaterials) mat.color.set(tokens.snowTint);
+    if (this.cloudMaterial) {
+      const cloudColor = new THREE.Color(tokens.fogColor).lerp(new THREE.Color(STYLE.ridgeSnowCrest), 0.62);
+      this.cloudMaterial.color.copy(cloudColor);
+      const density = clamp(1 - (tokens.fogFar - 100) / 300, 0, 1);
+      this.cloudMaterial.opacity = 0.22 + density * 0.24;
+    }
     this.snowMaterial.uniforms.uOpacity.value = tokens.snowOpacity;
     this.snowMaterial.uniforms.uSize.value = this.profile.snowSize * tokens.snowSizeScale;
   }
@@ -1289,6 +1327,31 @@ export class Renderer {
     mesh.renderOrder = spec.renderOrder;
     mesh.frustumCulled = false;
     return mesh;
+  }
+
+  /** 远山上方薄云层：低多边形压扁云团，不写深度、不参与雾，绘制在远山与地平线之上。 */
+  private buildCloudLayer(): THREE.Group {
+    const group = new THREE.Group();
+    group.name = "cloud-layer";
+    group.frustumCulled = false;
+    const geo = new THREE.IcosahedronGeometry(1, 1);
+    this.cloudMaterial = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(STYLE.ridgeSnowCrest),
+      transparent: true,
+      opacity: 0.26,
+      depthTest: false,
+      depthWrite: false,
+      fog: false,
+    });
+    for (const puff of cloudPuffSpecs()) {
+      const mesh = new THREE.Mesh(geo, this.cloudMaterial);
+      mesh.position.set(puff.x, puff.y, puff.z);
+      mesh.scale.set(puff.sx, puff.sy, puff.sz);
+      mesh.renderOrder = -924;
+      mesh.frustumCulled = false;
+      group.add(mesh);
+    }
+    return group;
   }
 
   /** 地平线暖光带（P1-3 可选）：薄暖雾，不画与光照矛盾的太阳圆盘。 */
@@ -2202,7 +2265,9 @@ export class Renderer {
         const back = -(0.4 + this.sprayRng() * 0.4);
         const up = Math.min(3.2, 1.2 + 0.08 * speed) * (0.85 + this.sprayRng() * 0.3);
         const life = 0.35 + this.sprayRng() * 0.35;
-        const offset = state.edge * 0.2;
+        // 交替从左右板尾发射，扇形雪粉紧贴两块雪板的侧后方。
+        const tailSide = i % 2 === 0 ? 1 : -1;
+        const offset = tailSide * TRAIL_OFFSET + state.edge * 0.12;
         // 扇形雪粉：在雪板侧后方以锥形扇面喷出，而不是固定单方向圆点。
         this.emitSpray(
           state.x - fx * 0.8 + rx * offset,
@@ -2364,6 +2429,7 @@ export class Renderer {
     const backdropZ = cam.z * BACKDROP_PARALLAX_Z;
     for (const ridge of this.ridgeMeshes) ridge.position.set(backdropX, backdropY, backdropZ);
     this.horizonGlow.position.set(backdropX, backdropY, backdropZ);
+    this.cloudLayer.position.set(backdropX, backdropY, backdropZ);
   }
 
   private draw(): void {

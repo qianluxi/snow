@@ -17,6 +17,28 @@ function formatTime(seconds: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
 }
 
+export interface MeterVisual {
+  /** 相对半条仪表的填充宽度（0–50，%）。 */
+  width: number;
+  /** 填充条左边缘（%），正值从中心向右、负值从中心向左。 */
+  left: number;
+  sign: "pos" | "neg";
+  /** 仪表右侧的数值读数（-100..100）。 */
+  label: string;
+}
+
+/** 纯函数：换刃/重心动态仪表映射（输入夹取到 [-1,1]，非有限值按 0 处理）。 */
+export function meterVisual(value: number): MeterVisual {
+  const clamped = Math.max(-1, Math.min(1, Number.isFinite(value) ? value : 0));
+  const width = Math.abs(clamped) * 50;
+  return {
+    width,
+    left: clamped >= 0 ? 50 : 50 - width,
+    sign: clamped >= 0 ? "pos" : "neg",
+    label: String(Math.round(clamped * 100)),
+  };
+}
+
 function requireElement<T extends HTMLElement>(root: ParentNode, selector: string): T {
   const el = root.querySelector<T>(selector);
   if (!el) throw new Error(`HUD element not found: ${selector}`);
@@ -92,7 +114,7 @@ export class Hud {
           <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 L19 14 L14 14 L14 20 L10 20 L10 14 L5 14 Z"/></svg></kbd><span>跳跃</span></span>
           <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16 L12 8 L20 16 L17 16 L12 11.5 L7 16 Z"/></svg></kbd><span>加速</span></span>
           <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="4" height="14" rx="1"/><rect x="13" y="5" width="4" height="14" rx="1"/></svg></kbd><span>暂停</span></span>
-          <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 A7 7 0 1 1 5 12 L8 12 L3.5 7.5 L-1 12 L2 12" transform="translate(1 0)"/></svg></kbd><span>重开</span></span>
+          <span class="hint-group"><kbd class="key-svg"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 A7 7 0 1 1 6.2 15.6 L4.4 17.4 A9.5 9.5 0 1 0 12 2.5 Z"/><path d="M12 2 L7 5.2 L12 8.4 Z"/></svg></kbd><span>重开</span></span>
         </span>
         <span class="hud-hint-touch">左摇杆换刃/重心 · 右下刹车/跳跃</span>
       </div>
@@ -138,14 +160,12 @@ export class Hud {
   }
 
   private setMeter(el: HTMLElement, value: number, valueEl: HTMLElement): void {
-    const clamped = Math.max(-1, Math.min(1, value));
-    const width = Math.abs(clamped) * 50;
-    el.style.width = `${width}%`;
-    el.style.left = clamped >= 0 ? "50%" : `${50 - width}%`;
-    el.classList.toggle("pos", clamped >= 0);
-    el.classList.toggle("neg", clamped < 0);
-    const text = String(Math.round(clamped * 100));
-    if (valueEl.textContent !== text) valueEl.textContent = text;
+    const visual = meterVisual(value);
+    el.style.width = `${visual.width}%`;
+    el.style.left = `${visual.left}%`;
+    el.classList.toggle("pos", visual.sign === "pos");
+    el.classList.toggle("neg", visual.sign === "neg");
+    if (valueEl.textContent !== visual.label) valueEl.textContent = visual.label;
   }
 
   private updateToast(state: SkiState): void {

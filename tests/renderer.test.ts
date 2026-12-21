@@ -4,6 +4,7 @@ import {
   TREE_VARIANTS,
   cameraDipForAirTime,
   cameraRollTarget,
+  cloudPuffSpecs,
   createTerrainHeightField,
   deterministicReplayPoses,
   landingMistCount,
@@ -25,6 +26,7 @@ import {
 } from "../src/view/renderer.ts";
 import { ENV_LIGHT_TOKENS, LOW_LIGHT_TOKENS, SKY_PRESETS, STYLE, isWeatherPreset } from "../src/style.ts";
 import { generateWorld } from "../src/world/mountain.ts";
+import { meterVisual } from "../src/ui/hud.ts";
 
 test("leanTarget：e=0 回正，e>0（右转）绕 z 轴正向旋转，e<0 反号", () => {
   assert.equal(leanTarget(0), 0);
@@ -322,4 +324,32 @@ test("特效增强：落地雪雾粒数、刻滑扇形喷雪参数与天气雪�
   assert.notEqual(SKY_PRESETS.day.snowTint, SKY_PRESETS.dusk.snowTint);
   assert.notEqual(SKY_PRESETS.day.snowTint, SKY_PRESETS.snow.snowTint);
   assert.equal(resolveWeatherTokens("day", "low").snowTint, SKY_PRESETS.day.snowTint);
+});
+
+test("远山薄云：云团数量/位置确定性、横向覆盖远山且位于山脊之上", () => {
+  const a = cloudPuffSpecs();
+  const b = cloudPuffSpecs(0x5c10d);
+  assert.deepEqual(a, b);
+  assert.equal(a.length, 7);
+  for (const puff of a) {
+    assert.ok(Number.isFinite(puff.x + puff.y + puff.z + puff.sx + puff.sy + puff.sz));
+    assert.ok(puff.x >= -830 && puff.x <= 830, `云团 x 超出远山范围: ${puff.x}`);
+    assert.ok(puff.y >= 118 && puff.y <= 176, `云团应位于远山山脊上方: ${puff.y}`);
+    assert.ok(puff.z >= 730 && puff.z <= 760);
+    assert.ok(puff.sx > puff.sy * 4, "云团应为横向压扁的低多边形薄云");
+  }
+  const xs = a.map((puff) => puff.x);
+  assert.ok(Math.max(...xs) - Math.min(...xs) > 1200, "云层应横向铺开覆盖远山");
+});
+
+test("HUD 动态仪表映射：换刃/重心数值、左右填充位置与正负色标", () => {
+  assert.deepEqual(meterVisual(0), { width: 0, left: 50, sign: "pos", label: "0" });
+  assert.deepEqual(meterVisual(1), { width: 50, left: 50, sign: "pos", label: "100" });
+  assert.deepEqual(meterVisual(-1), { width: 50, left: 0, sign: "neg", label: "-100" });
+  assert.deepEqual(meterVisual(0.4), { width: 20, left: 50, sign: "pos", label: "40" });
+  assert.deepEqual(meterVisual(-0.4), { width: 20, left: 30, sign: "neg", label: "-40" });
+  assert.deepEqual(meterVisual(5), meterVisual(1), "超界应夹取到 +1");
+  assert.deepEqual(meterVisual(-9), meterVisual(-1), "超界应夹取到 -1");
+  assert.deepEqual(meterVisual(Number.NaN), meterVisual(0), "非有限值应按 0 处理");
+  assert.deepEqual(meterVisual(Number.POSITIVE_INFINITY), meterVisual(0));
 });
