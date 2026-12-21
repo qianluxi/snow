@@ -878,10 +878,13 @@ export function terrainNormalBytes(height: Float32Array, size: number, strength:
   return data;
 }
 
-/** 纯函数：256² 粗糙度噪声，G 通道映射到 0.78–0.96。 */
+/** 纯函数：256² 粗糙度噪声（3 层 FBM 微颗粒 + 压雪/风吹雪脊），G 通道映射到 0.78–0.96。 */
 export function terrainRoughnessBytes(size: number, seed: number): Uint8Array {
   const rng = mulberry32(seed);
-  const noise = tileValueNoise(size, 16, rng);
+  // 3 个尺度的程序化 FBM：大颗粒调子 + 中颗粒 + 细颗粒，避免粗糙度只有单一噪声频率。
+  const coarse = tileValueNoise(size, 8, rng);
+  const medium = tileValueNoise(size, 16, rng);
+  const fine = tileValueNoise(size, 32, rng);
   const data = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -889,7 +892,8 @@ export function terrainRoughnessBytes(size: number, seed: number): Uint8Array {
       // 压雪纹路处略降低粗糙度，让迎光面出现细密的雪脊高光；斜向风吹雪脊形成不同方向高光。
       const corduroy = 0.03 * Math.sin((x / size) * Math.PI * 2 * 40);
       const windRidge = 0.018 * Math.sin(((x * 0.45 + y * 0.9) / size) * Math.PI * 2 * 12);
-      const value = Math.round(clamp(0.78 + clamp(noise[i], 0, 1) * 0.16 - corduroy + windRidge, 0.78, 0.96) * 255);
+      const micro = clamp(coarse[i] * 0.45 + medium[i] * 0.35 + fine[i] * 0.2, 0, 1);
+      const value = Math.round(clamp(0.78 + micro * 0.16 - corduroy + windRidge, 0.78, 0.96) * 255);
       data[i * 4] = value;
       data[i * 4 + 1] = value;
       data[i * 4 + 2] = value;

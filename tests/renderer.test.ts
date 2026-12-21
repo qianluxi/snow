@@ -206,6 +206,20 @@ test("雪面 FBM 与风吹雪脊：确定、范围合法、非退化且有方向
   assert.ok(Math.abs(f.sastrugi - terrainColorFactors(10, 100, 0, 1, 0).sastrugi) < 1e-12);
 });
 
+test("粗糙度 FBM：同种子确定、不同种子有差异且保持 0.78–0.96 范围", () => {
+  const a = terrainRoughnessBytes(64, 0x654321);
+  const b = terrainRoughnessBytes(64, 0x654321);
+  const c = terrainRoughnessBytes(64, 0x123456);
+  assert.deepEqual(Array.from(a), Array.from(b), "同种子粗糙度应完全确定");
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    assert.equal(a[i + 3], 255);
+    assert.ok(a[i] >= Math.round(0.78 * 255) && a[i] <= Math.round(0.96 * 255));
+    if (a[i] !== c[i]) diff += 1;
+  }
+  assert.ok(diff > 100, "不同种子应产生不同粗糙度纹理");
+});
+
 test("雪面法线纹理源：压雪条纹沿 x 变化、风吹雪脊沿斜向拉长", () => {
   const size = 64;
   assert.notEqual(terrainGroomedHeight(1, 10, size), terrainGroomedHeight(2, 10, size));
