@@ -477,6 +477,15 @@ export function polePlantDue(
   return (prevEdge > 0.05 && edge <= 0.05) || (prevEdge < -0.05 && edge >= -0.05);
 }
 
+/** 纯函数：植杖手侧。右转收刃（edge 正→非正）植左杖(-1)，左转收刃（负→非负）植右杖(+1)，交替自然。 */
+export function polePlantSide(prevEdge: number, edge: number): 1 | -1 {
+  const prev = Number.isFinite(prevEdge) ? prevEdge : 0;
+  const current = Number.isFinite(edge) ? edge : 0;
+  if (prev > 0.05 && current <= 0.05) return -1;
+  if (prev < -0.05 && current >= -0.05) return 1;
+  return prev >= 0 ? -1 : 1;
+}
+
 /** 纯函数：雪痕宽度（m），全压刃约 0.24 m（P1-1）。 */
 export function trailWidthForEdge(edge: number): number {
   return 0.1 + 0.14 * Math.abs(clamp(edge, -1, 1));
@@ -1154,6 +1163,7 @@ export class Renderer {
   private prevEdge = 0;
   private lastPlantTime = -10;
   private plantTimer = 0;
+  private plantSide: 1 | -1 = -1;
 
   private effectivePixelRatio(): number {
     if (this.dprOverride !== null) return this.dprOverride;
@@ -1603,6 +1613,7 @@ export class Renderer {
     this.sprayPrevAirTime = 0;
     this.prevEdge = state ? state.edge : 0;
     this.plantTimer = 0;
+    this.plantSide = -1;
     this.landingTimer = 0;
     if (state) {
       this.lastLandings = state.landings;
@@ -2698,6 +2709,7 @@ export class Renderer {
       this.landingTimer = 0;
       this.prevEdge = state.edge;
       this.plantTimer = 0;
+      this.plantSide = -1;
     } else {
       this.poseTime += safeDt;
       if (state.landings > this.lastPoseLandings) {
@@ -2708,6 +2720,7 @@ export class Renderer {
       if (polePlantDue(this.prevEdge, state.edge, state.grounded, this.poseTime, this.lastPlantTime)) {
         this.lastPlantTime = this.poseTime;
         this.plantTimer = 0.18;
+        this.plantSide = polePlantSide(this.prevEdge, state.edge);
       }
       this.plantTimer = Math.max(0, this.plantTimer - safeDt);
       this.prevEdge = state.edge;
@@ -2718,6 +2731,8 @@ export class Renderer {
     const landingScale = landingScaleForTimer(this.landingTimer);
     const targetScaleY = Math.min(pose.scaleY, landingScale);
     const armPlant = plant * 0.55;
+    const armPlantL = this.plantSide < 0 ? armPlant : 0;
+    const armPlantR = this.plantSide > 0 ? armPlant : 0;
     if (snap) {
       this.playerBody.rotation.z = pose.lean;
       this.playerBody.rotation.x = pose.pitch;
@@ -2727,10 +2742,10 @@ export class Renderer {
       this.torsoGroup.rotation.x = pose.torsoPitch;
       this.torsoGroup.rotation.z = pose.upperLean;
       this.headGroup.rotation.x = pose.headPitch;
-      this.armLeft.rotation.x = pose.armL - armPlant;
-      this.armRight.rotation.x = pose.armR;
-      this.forearmLeft.rotation.x = pose.forearmL - armPlant * 0.6;
-      this.forearmRight.rotation.x = pose.forearmR;
+      this.armLeft.rotation.x = pose.armL - armPlantL;
+      this.armRight.rotation.x = pose.armR - armPlantR;
+      this.forearmLeft.rotation.x = pose.forearmL - armPlantL * 0.6;
+      this.forearmRight.rotation.x = pose.forearmR - armPlantR * 0.6;
       this.legLeft.rotation.x = pose.legL;
       this.legRight.rotation.x = pose.legR;
       this.snapPose = false;
@@ -2744,10 +2759,10 @@ export class Renderer {
       this.torsoGroup.rotation.x = damp(this.torsoGroup.rotation.x, pose.torsoPitch, 12, k);
       this.torsoGroup.rotation.z = damp(this.torsoGroup.rotation.z, pose.upperLean, 12, k);
       this.headGroup.rotation.x = damp(this.headGroup.rotation.x, pose.headPitch, 10, k);
-      this.armLeft.rotation.x = damp(this.armLeft.rotation.x, pose.armL - armPlant, 12, k);
-      this.armRight.rotation.x = damp(this.armRight.rotation.x, pose.armR, 12, k);
-      this.forearmLeft.rotation.x = damp(this.forearmLeft.rotation.x, pose.forearmL - armPlant * 0.6, 12, k);
-      this.forearmRight.rotation.x = damp(this.forearmRight.rotation.x, pose.forearmR, 12, k);
+      this.armLeft.rotation.x = damp(this.armLeft.rotation.x, pose.armL - armPlantL, 12, k);
+      this.armRight.rotation.x = damp(this.armRight.rotation.x, pose.armR - armPlantR, 12, k);
+      this.forearmLeft.rotation.x = damp(this.forearmLeft.rotation.x, pose.forearmL - armPlantL * 0.6, 12, k);
+      this.forearmRight.rotation.x = damp(this.forearmRight.rotation.x, pose.forearmR - armPlantR * 0.6, 12, k);
       this.legLeft.rotation.x = damp(this.legLeft.rotation.x, pose.legL, 12, k);
       this.legRight.rotation.x = damp(this.legRight.rotation.x, pose.legR, 12, k);
     }

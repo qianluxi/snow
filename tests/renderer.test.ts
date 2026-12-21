@@ -15,6 +15,7 @@ import {
   landingSprayCount,
   leanTarget,
   polePlantDue,
+  polePlantSide,
   poseTargets,
   resolveWeatherTokens,
   ridgeAerialPerspective,
@@ -89,6 +90,16 @@ test("poseTargets：直立/压刃/重心/腾空姿态参数符合方案", () => 
   assert.ok(Math.abs(air.scaleY - 1.03) < 1e-12);
   assert.ok(Math.abs(air.pitch + 0.15) < 1e-12);
   assert.ok(Math.abs(air.torsoPitch + 0.25) < 1e-12);
+});
+
+test("雪杖植杖手侧：右转收刃植左杖、左转收刃植右杖且非法输入安全", () => {
+  assert.equal(polePlantSide(0.3, 0.04), -1);
+  assert.equal(polePlantSide(-0.3, -0.04), 1);
+  assert.equal(polePlantSide(0.3, 0.2), -1, "未过零时按原方向回落");
+  assert.equal(polePlantSide(-0.3, -0.2), 1);
+  assert.equal(polePlantSide(Number.NaN, Number.NaN), -1);
+  const sides = [polePlantSide(0.4, 0), polePlantSide(-0.4, 0)];
+  assert.notEqual(sides[0], sides[1], "两个方向的换刃应交替左右植杖");
 });
 
 test("滑雪者细节：四段弧形板头单调上翘收窄，固定器趾/跟锚点合法", () => {
