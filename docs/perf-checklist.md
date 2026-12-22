@@ -6,7 +6,7 @@
 
 - 设备 / CPU / GPU / 内存 / 操作系统。
 - 浏览器与版本（Chrome / Edge / 移动浏览器）。
-- 画质档位与进入方式：桌面精细指针默认 `med`（DPR 上限 2）；`high` 仅显式 `?quality=high`（DPR 上限 2，EffectComposer 4× MSAA + RenderPass + GTAOPass + UnrealBloomPass + 调色/暗角/速度线 ShaderPass + OutputPass；软件渲染器下自动跳过 GTAO/Bloom）；`low` 兜底（DPR 上限 1，跳过 PMREM/阴影）。粗指针或视口短边 `<720px` 默认 `low`，可用 `?quality=` 手动覆盖。`low/med` 启用自适应分辨率（120 帧窗口 p95 > 22 ms 时 DPR 系数 ×0.85，下限 0.75；连续 300 帧 < 14 ms 后 +0.05，上限 1），`?dpr=0.5–3` 可覆盖并关闭自适应，`?weather=day|dusk|dawn|snow` 可切换时段/天气预设（1.5 s 插值）。
+- 画质档位与进入方式：桌面精细指针默认 `med`（DPR 上限 2）；`high` 仅显式 `?quality=high`（DPR 上限 2，EffectComposer 4× MSAA + RenderPass + GTAOPass + UnrealBloomPass + 调色/暗角/速度线 ShaderPass + OutputPass；软件渲染器下自动跳过 GTAO/Bloom）；`low` 兜底（DPR 上限 1，跳过 PMREM/阴影）。粗指针或视口短边 `<720px` 默认 `low`，可用 `?quality=` 手动覆盖。`low/med` 启用自适应分辨率（120 帧窗口 p95 > 22 ms 时 DPR 系数 ×0.85，下限 0.75；连续 300 帧 < 14 ms 后 +0.05，上限 1），`?dpr=0.5–3` 可覆盖并关闭自适应，`?time=day|dawn|dusk&weather=clear|flurries|storm` 组合切换时间与天气（兼容旧 `?weather=day|dusk|dawn|snow`，1.5 s 插值）。
 - 分辨率与 `devicePixelRatio`；桌面 1280×800 与移动窄屏（如 390×844、DPR 3）各测一次。
 - 是否插电、电源模式（节能/平衡/性能）、后台是否运行其他 GPU 应用。
 
@@ -19,6 +19,8 @@
 - `timerQuery` / `gpuTimerMs`：若存在 `EXT_disjoint_timer_query_webgl2`，用 GPU timer query 测一帧耗时（毫秒）；否则 `gpuTimerMs=null`。
 - `rendererInfo` / `software`：渲染器字符串与软件渲染器判定（`/swiftshader|llvmpipe|software/i`）。
 - `render`：`renderer.info` 的 calls / triangles / points / lines / geometries / textures（`autoReset=false`，按帧累计，composer 多 pass 也计入）。
+- `gitCommit` / `gitBranch` / `gitDirty`：本批数据对应的源码提交（专家意见3 八）；`gitDirty` 只统计源码/脚本等已跟踪改动，忽略 `baselines/` 产物与 `docs/专家意见*.md`。`capture.json` 同样写入该组字段及 `time/weather/width/height/seed`。
+- 最近一次基线（2026-12-22，提交 `7287c7c`，`gitDirty=false`，swiftshader 单次采样）：`low` calls=223 / triangles≈343k / textures=6；`med` calls=376 / triangles≈424k / textures=8；`high` calls=377 / triangles≈424k / textures=10。较 E18 的 205/332/334 calls 增加约 18–44 次，来自 600 棵树实例化分段、远景二维山体网格、骑手细节网格与织物/环境贴图；`high` 额外包含后处理 pass。
 
 度量口径差异（对比数据时必须注明）：
 
@@ -29,7 +31,7 @@
 | 真实 GPU（有 `EXT_disjoint_timer_query_webgl2`） | 作为回退交叉检查 | `gpuTimerMs`（GPU 时间）+ `raf.p95` |
 
 - 无头 swiftshader 数值只用于同机回归/脚本自检，不代表真机帧率；真实设备仍需按第 3 节人工采样。
-- `scripts/capture.mjs` 只用于三档观感 PNG 基线（`gl.readPixels`，非性能工具）；`Page.captureScreenshot` 仅用于人工检查 HUD/布局。
+- `scripts/capture.mjs` 用于三档观感 PNG 基线（`gl.readPixels`，非性能工具）；支持 `--time/--weather/--width/--height/--out` 生成变体基线（med 已存 `dusk/storm/1024x768/720x1280`）。`scripts/visual-diff.mjs`（`npm run visual:diff -- --quality=... [--variant=...] --capture`）重新捕获并自解码 PNG 逐像素比对，阈值 `meanAbsDiff ≤ 6/255` 且 `changedRatio ≤ 20%`（单通道差 > 24 记 changed），可 `--report=<json>` 输出含 `gitRevision()` 的报告；`--self-test` 自检。`Page.captureScreenshot` 仅用于人工检查 HUD/布局。
 
 ## 3. 采样协议（Chrome/Edge DevTools）
 
@@ -54,9 +56,9 @@
 
 - 高刷新率屏幕（120/144 Hz）下 `requestAnimationFrame` 间隔不同，不能直接拿 60 Hz 的 16.7 ms 当目标；应同时看帧预算占比（p99 帧时间 / 屏幕刷新间隔）与是否掉帧，并在记录中注明刷新率与是否开启 VSync/省电。
 - 无头 swiftshader（`scripts/smoke.mjs` / `smoke-high.mjs` / `bench.mjs`）仅用于功能冒烟与同机回归，其帧时间不能作为真机性能结论。
-- 观察项：固定步长 `1/120` 单帧最多 8 步；长卡顿后是否出现死亡螺旋（当前有时间钳制）；雪粒按档 340/520/900 个 Points（不透明度 0.72）、喷雪池 256 粒、刻滑轨迹 1216 个实例（容量按 `MAX_SPEED`/间距/寿命/双板数推导，沿运动向量插值）、树/石实例化与第二层树冠/雪帽、地形 ±90 m 侧向裙边与程序化法线/粗糙度贴图（线性 + mipmap + 各向异性）、3 层远山（近密远疏，裸岩/悬崖噪声按列间距带限）、90 m 阴影贴图 2048、high 的 MSAA RT + GTAO/Bloom + 调色 ShaderPass + OutputPass 开销；移动端触屏控件是否遮挡主视野。
-- 人工体验项：高速段转向/落地是否有明显输入延迟或抖动；触屏摇杆拖动与多指按刹车/跳跃是否误触；窄屏 HUD 与摇杆/按钮是否重叠；`?weather=dusk|dawn|snow` 三档氛围是否正常、1.5 s 切换无跳变；按 `F` 拍照 2× 导出是否生成 2560×1600 PNG；弱机低/中档自适应 DPR 降档后帧率是否改善且画面不过糊（`?dpr=` 可锁定对照）。
-- 画质验收项（`npm run capture -- --quality=low|med|high` 已生成 `baselines/<quality>/*.png` 共 7 张并人工检查：5 个沿程机位 + `replay-carve-mid`/`replay-carve` 滑行回放，1280×800 swiftshader，2026-12-22 用最新代码重新生成）：三档同机位色温/明暗一致性（med↔high 均值差 0.2–0.6/255；low 与 med 均值差约 2.0–3.1/255（陡坡雪面略暗））、地平线/雾与天空接缝（z≈830 地形延伸+雾化过渡柔和；z≈20 近景山脊为自然轮廓，无规则锯齿/竖条）、med↔high 雾/天空连续、90 m 阴影（z≈140 可见树石投影；无树影突现）、low 不劣于改造前（雪面高光不再饱和；陡坡机位略暗）、回放机位可见连续双板滑痕与刻滑喷雪、骑手为平滑旋转体/倒角造型（无平面棱面拼接感）与柔边接触阴影。真机 GPU 与其他分辨率仍需抽查。
+- 观察项：固定步长 `1/120` 单帧最多 8 步；长卡顿后是否出现死亡螺旋（当前有时间钳制）；雪粒按档 340/520/900 个 Points（不透明度 0.72）、喷雪池 256 粒、刻滑轨迹 1216 个实例（容量按 `MAX_SPEED`/间距/寿命/双板数推导，沿运动向量插值）、森林 600 棵（4 分区 + 群落中心，宽/倾斜变化，近景多层树冠、中远景合并 LOD）与岩石/跳台/旗杆实例化、地形 ±90 m 侧向裙边与程序化法线/粗糙度贴图（线性 + mipmap + 各向异性）+ 宏观雪面 Shader 注入（大尺度雪包/两侧积雪/中心平整/压雪低频，仅片元着色与法线扰动）、天空 ShaderMaterial 穹顶（渐变/光晕/2D FBM 薄云/输出抖动）、远景二维山体网格（151×33 顶点 + 顶点色重算）、3 层山脊（近密远疏，裸岩/悬崖噪声按列间距带限；纵向锚定相机，裙边融入天空地平线）、高/中档程序化户外环境场景 PMREM（low 跳过）、90 m 阴影贴图 2048、high 的 MSAA RT + GTAO/Bloom + 调色 ShaderPass + OutputPass 开销；骑手新增织物法线/粗糙度贴图、服装细节管/板刃/板面装饰网格与二级运动（数量少，主要为 draw call +3~4）；移动端触屏控件是否遮挡主视野。
+- 人工体验项：高速段转向/落地是否有明显输入延迟或抖动；触屏摇杆拖动与多指按刹车/跳跃是否误触；窄屏 HUD 与摇杆/按钮是否重叠；`?time=day|dawn|dusk` × `?weather=clear|flurries|storm` 各组合氛围是否正常（晴天薄云少雪、阴天低对比薄雾、暴雪冷色高密度短能见度且远山淡入雾中）且 1.5 s 切换无跳变；按 `F` 拍照 2× 导出是否生成 2560×1600 PNG；弱机低/中档自适应 DPR 降档后帧率是否改善且画面不过糊（`?dpr=` 可锁定对照）。
+- 画质验收项（2026-12-22 用提交 `7287c7c` 重新生成并人工检查）：三档 `baselines/{low,med,high}/` 各 7 张 PNG（5 个沿程机位 + `replay-carve-mid`/`replay-carve` 滑行回放，1280×800 swiftshader），med 另含 `dusk/`（黄昏）、`storm/`（暴雪）、`1024x768/`、`720x1280/` 各 7 张，共 49 张；`npm run visual:diff -- --quality=... [--variant=...] --capture` 逐一重捕获比对全部 PASS（`mean≤6/255`、`changed≤20%`）。人工检查要点：天空 Shader 连续渐变无水平色带/8-bit 阶梯（白天/黄昏）、z≈760/z≈830 后段山体与天空之间无水平雾色横带或浮空山体、黄昏 z≈140 远山雪峰/冷蓝阴影与暖色地平线自然过渡、暴雪低对比短能见度且背景山体淡入雾中、竖屏 720×1280 不出现天空/地形接缝异常；三档同机位色温/明暗一致性（med↔high 均值差 0.2–0.6/255；low 与 med 均值差约 2.0–3.1/255（陡坡雪面略暗））；z≈830 雾/天空过渡柔和；z≈140 可见树/石投影；回放机位可见连续双板滑痕与刻滑喷雪；骑手为平滑旋转体/倒角造型并带织物法线、肩缝/拉链/口袋/雪裤接缝、雪板板面装饰与金属板刃、镜片环境反射，背包随压刃轻微跟随；雪面可见两侧略高的积雪堆积与中间平整压雪纹理（无贴图重复感/摩尔纹）。真机 GPU 与其他分辨率仍需抽查。
 
 ## 5. 结论与升级条件
 

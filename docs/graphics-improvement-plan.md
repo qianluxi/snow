@@ -409,3 +409,50 @@
 - `skiBoardLayout()` / `skiTipLayout()` / `skiBindingSpec()` 原函数与断言保留（布局锚点与姿态/固定器定位仍用 `skiBindingSpec`）。
 - 新增测试 2 项（`tests/renderer.test.ts`）：雪板放样截面侧切/上翘连续性 + 顶点色/法线校验 + 躯干/肢体/倒角面板/雪靴几何包围盒与法线归一 + PBR 材质规格对比。
 - 三档截图复检：`baselines/{low,med,high}/` 7 张全部重出；人物轮廓为连续圆润形体，无平面棱面/拼接积木感；接触阴影边缘柔和；双板滑痕在回放机位呈两条连续柔边雪槽；low 档无 PMREM 时材质仍可辨（头盔/背包/雪衣层次正常）。
+
+---
+
+## 10. 专家意见3 落实记录（2026-12-22，E20）
+
+> 依据 `docs/专家意见3.md` 三～十逐条改进；所有改动均保持既有物理/手感/存档规则不变（`RULESET_VERSION = 3`）。
+
+### 10.1 逐条落实
+
+| 意见条目 | 落实方式 | 位置 |
+|---|---|---|
+| 三-1 天空水平色带（P0） | 天穹改为 `ShaderMaterial`（48×32 球）：片元内按 `vDir` 连续计算天顶→地平线渐变（smoothstep + pow，地平线以下 `uNadir` 与雾同色）、太阳宽晕 + 窄核、2D FBM 高空薄云（按 `uCloudCover` 阈值羽化、低空淡出）；输出带 `tonemapping_fragment`/`colorspace_fragment` 与 1/255 输出抖动消除 8-bit 色带；移除旧 8×4 暖光顶点网格改为平面 `ShaderMaterial`（sin×center^2.2 羽化）；修复三层山脊“背面雾色带”后绘覆盖天空（`ridgeLayerGeometry` 只输出 base→crest 前坡带） | `SKY_VERTEX_SHADER` / `SKY_FRAGMENT_SHADER` / `buildSkyDome` / `buildHorizonGlow` / `ridgeLayerGeometry` |
+| 三-2 远山不够三维 | 新增独立远景二维程序化山体 `distantRange`（x∈[-1125,1125]、z∈[780,1260]、151×33）：主峰列 + 纵深蜿蜒山脊 + 大/中/小多尺度噪声与脊状沟壑；`distantMountainShade` 按坡度/海拔/太阳高度输出雪量、裸岩、受光、海拔，顶点色区分受光雪/背光冷蓝/裸岩/山脊亮雪 + 空气透视融入雾色；不触碰 `heightAt()` 物理地形 | `DISTANT_RANGE` / `distantMountainHeight` / `distantMountainNormal` / `distantMountainShade` / `paintDistantRange` |
+| 三-3 森林包围感 | 森林由 360 扩至 600 棵：边缘 22 / 近侧 196 / 中景 252 / 远景 130（近侧 32、中景 48 个群落中心成簇）；每棵带 `width`（0.82–1.14）与 `tilt`（±0.11 rad）变化，渲染时先平移几何使实例位置为树根，再按 `scale(width,1,width)` 与 `rotation(tilt*0.45, yaw, tilt)` 实例化；树干/各层树冠/雪帽同步处理，保持近景多层、中远景 LOD 合并 | `src/world/mountain.ts` / `addTrees` |
+| 四 雪面质感 | 四层：① 大尺度雪包 `terrainMacroNoise`（合成 Shader 注入低频，打破压雪重复感）；② 中尺度压雪带/风吹雪脊与两侧积雪堆积 `terrainBankFactor`（|x| 向走廊外侧抬升）+ 中心平整 `terrainRunFactor`；③ 小尺度雪粒贴图与雪面 Shader 宏观/雪堆法线扰动；④ 动态滑痕/喷雪层。`applyTerrainSnowShader` 用 `onBeforeCompile` 注入 `vSnowWorld`，只改顶点色/粗糙度/法线，不改 `heightAt/normalAt` 物理高度；两侧堆积为可见整体形态而非贴地纯色条带 | `terrainMacroNoise` / `terrainBankFactor` / `terrainRunFactor` / `applyTerrainSnowShader` / `buildTerrain` |
+| 五 骑手材质细节 | 程序化 64² 织物经纬高度 → 法线/粗糙度 DataTexture（可平铺、mipmap + 各向异性）应用到雪服/饰边/雪裤/背包/手套；肩部前后拼接线、袖口拉链环、两片口袋嵌线、雪裤侧缝、拉链头等服装结构网格；镜片 `MeshPhysicalMaterial.iridescence` + `envMapIntensity`（头盔/雪板/金属件/雪杖同步提升）；雪板板面装饰片、尾贴、沿板身侧缘的金属板刃（34 站位×2 顶点，法线朝外）；背包独立 `packGroup`，`riderSecondaryMotion` 计算压刃/落地时的背包滚转/俯仰与上身轻微跟随，`updatePlayer` 以阻尼 9 平滑 | `createFabricWeaveTextures` / `SKIER_MATERIAL_SPECS` / `buildSkier` / `createSkiEdgeGeometry` / `riderSecondaryMotion` |
+| 六 户外环境反射 | 以 `buildOutdoorEnvironmentScene`（渐变天穹球 + 雪地圆盘 + 远山锥环）替代 `RoomEnvironment`，经 `PMREMGenerator` 预滤波为环境贴图（`ENV_MAP_INTENSITY = 0.25`），`disposeEnvironmentScene` 释放临时几何/材质 | `outdoorEnvironmentTokens` / `buildOutdoorEnvironmentScene` / `disposeEnvironmentScene` |
+| 七 天气系统拆分 | `TimeOfDay`（day/dawn/dusk）与 `SkyWeather`（clear/flurries/storm）正交：`composeWeatherTokens` 先取时间基调再叠加天气修正（云量、雾距、灯光强度、雪粒、`overcast` 向阴天色混合）；`resolveSkySelection` 支持 `?time=&weather=` 并兼容旧 `?weather=day|dusk|dawn|snow`；晴雪粒密度 0.06、暴雪 1.0；新增 `backdropWeatherHaze(cloudCover, distance)` 让阴天/暴雪山体向雾色衰减（晴 0 / 薄雾约 0.2–0.3 / 暴雪近层约 0.6、远山约 0.9） | `src/style.ts` / `paintRidgeLayer` / `paintDistantRange` / `src/main.ts` |
+| 八 性能与测试 | `scripts/lib/cdp.mjs` 新增 `gitRevision()` 写入 capture/bench/visual-diff 报告（SHA + 分支 + dirty，dirty 忽略 `baselines/` 与评审文档）；`scripts/capture.mjs` 支持 `--time/--weather/--width/--height/--out/--no-build` 与变体子目录；新增 `scripts/lib/png.mjs`（自实现 PNG 解码：RGBA 8-bit、5 种行滤波、`inflateSync`）与 `scripts/visual-diff.mjs`（`npm run visual:diff`，阈值 mean≤6/255、changed≤20%、单像素阈值 24，可 `--capture/--actual-dir/--report/--self-test`）；`scripts/bench.mjs` 写入 SHA；修复 `buildTrailPool` 注释为 1216 段 | `scripts/` / `package.json` / `tests/renderer.test.ts` |
+| 九/十 优先级 | 先 P0 天空 → P1 远景山体/雪场/森林/雪面/骑手材质 → P2 环境反射/天气与验收脚本；验收基线在最终构建后重跑 | 本节 10.2 / 10.3 |
+
+### 10.2 截图复检发现并修复的背景问题
+
+重出黄昏/后段截图时发现两处旧背景系统的结构性问题（与三-1/三-2 直接相关），已一并修复：
+
+1. **山脊背面雾色带覆盖天空**：三层山脊材质 `depthTest:false`，旧 `ridgeLayerGeometry` 把“峰线→后坡底”的背面带先绘制、再画前坡，导致背面带大面积盖住天空 Shader，在黄昏呈现成片灰色/橙色水平色块。现只输出 `base → crest` 前坡各带（保留 back 行顶点维持布局），索引顺序与测试同步更新。
+2. **相机下降后山体相对抬升 → 浮空山体 + 水平雾色横带**：雪道从起点到 z=1400 下降约 650 m，旧 `ridgeParallaxFactor.y = 0.14–0.24` 只跟随相机一小部分，相机降到 z=760 时山脚裙边（`RIDGE_BOTTOM_Y = -160`）反而高于镜头，山体与地形之间露出整幅平涂雾色横带；同时前坡行全挤在峰顶下方几十米，裙边（base→slope）高达约 200 m。修复：
+   - `ridgeParallaxFactor.y` 调为 0.97/0.98/0.99（远层更接近 1），`horizonGlow`/`ridgeMistLayer` 纵向完全跟随相机（`horizonGlow` 平面偏移烘焙进几何，修正其原先被视差覆盖到相机身后而不可见的问题）；
+   - `ridgeLayerGeometry` 把前坡行底由 `minHeight*0.52` 下放到 `-minHeight`，岩带/雪坡行覆盖真正的山体高度，裙边只剩底部一段；
+   - `paintRidgeLayer` 重做角色着色：裙边/低坡以 `skyHorizon` 为底向山体岩石/积雪融色，岩带/崖顶按高度递增亮度与阴影，避免大片平涂。
+3. **暴雪背景过清晰**：新增 `backdropWeatherHaze` 并在三层山脊/远景山体着色末尾向 `fogColor` 融合，暴雪时远山淡入雾中、近层保留轮廓，配合低对比冷色天空/雾与高密度雪粒形成短能见度。
+
+### 10.3 本轮验证记录（实际执行）
+
+- `npm run typecheck`、`npm run build`：通过。
+- `npm test`：**128 项**全部通过（新增：天空 Shader 结构、远景二维山体、背景纵向锚定、天气能见度、雪面四层 Shader 注入、骑手织物/板刃/次级跟随、背景绘制顺序等断言）。
+- 截图基线：用提交 `7287c7c` 构建重出（capture.json/bench.json 均 `gitDirty=false`）——`low/med/high` 各 7 张 + `med/dusk`、`med/storm`、`med/1024x768`、`med/720x1280` 各 7 张，共 49 张；人工复检白天/黄昏/暴雪/竖屏：天空连续渐变无水平色带、远山雪峰与冷蓝阴影/暖色地平线衔接、后段无浮空山体或平涂雾带、暴雪远山淡入雾中。
+- `npm run visual:diff -- --self-test` 通过；对上述 7 组配置逐组 `--capture` 重捕获比对全部 PASS（每组 7 张，阈值 mean≤6/255、changed≤20%）。
+- `npm run bench -- --quality=low|med|high` 重跑：swiftshader 下 draw calls `223 / 376 / 377`（E18 为 205/332/334），triangles `≈343k / 424k / 424k`，textures `6 / 8 / 10`；软件渲染 rAF 数值不代表真机帧率，真机按 `docs/perf-checklist.md` 人工采样。
+- `npm run smoke`（`SMOKE_TIMEOUT_MS=420000 SMOKE_WATCHDOG_MS=420000`）：PASS，34.2 s 到终点、存档/触屏/窄屏/普通模式钩子断言通过、pageErrors=0；`npm run smoke:high`：PASS（framesΔ=15/15、Δz=8.2 m、calls=380、pageErrors=0）。为慢速软件渲染机器把两个冒烟脚本的总 watchdog 改为 `SMOKE_WATCHDOG_MS` 可配（默认 300 s）。
+
+### 10.4 仍未完成 / 后续建议
+
+- 真机 GPU 与其他分辨率（含移动端真机触屏手感）仍未人工采样；swiftshader bench 只作同机回归。
+- `visual:diff` 当前阈值对同机 swiftshader 回归有效，不同 GPU 驱动/精度下可能需要放宽 `--max-mean/--max-changed` 或固定 `--dpr=1` 对照。
+- 远景二维山体与三层山脊目前并存（山脊负责近中景轮廓、二维山体负责更远的山韵），后续如继续提升可合并为单一带光照/阴影的低多边形山脉网格；骑手仍无骨骼动画与布料模拟。
+- 森林 600 棵在 `low` 档的 draw call 增量主要来自实例化分组；如需进一步压缩可在 low 档合并更多 LOD。

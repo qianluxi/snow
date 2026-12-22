@@ -619,10 +619,12 @@ async function main() {
   }
 }
 
+// 软件渲染（swiftshader）下整局滑行 + 多轮页面重载耗时远超真机，可用 SMOKE_WATCHDOG_MS 调整总超时。
+const watchdogMs = Number(process.env.SMOKE_WATCHDOG_MS || 300000);
 const watchdog = setTimeout(() => {
-  console.error("[smoke] FAIL: 总超时（180s）");
+  console.error(`[smoke] FAIL: 总超时（${Math.round(watchdogMs / 1000)}s）`);
   process.exit(1);
-}, 180000);
+}, watchdogMs);
 
 main()
   .then(() => {
