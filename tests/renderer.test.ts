@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import {
+  FABRIC_WEAVE_REPEAT,
+  FABRIC_WEAVE_SIZE,
   NEAR_TREE_DISTANCE,
   RAMP_LENGTH,
   RAMP_LIP_SCALE,
@@ -15,30 +17,45 @@ import {
   SKIER_MATERIAL_SPECS,
   SKI_TAIL_Z,
   SKI_TIP_Z,
+  SKY_FRAGMENT_SHADER,
+  SKY_VERTEX_SHADER,
   SPRAY_FRAGMENT_SHADER,
   TERRAIN_GROOMED_BAND_FREQ,
   TERRAIN_HEIGHT_OCTAVES,
+  TERRAIN_MACRO_NORMAL_STRENGTH,
+  TERRAIN_MACRO_SHADER_GLSL,
+  TERRAIN_BANK_NORMAL_STRENGTH,
   TERRAIN_SKIRT_COLUMNS,
   TERRAIN_SKIRT_WIDTH,
   TERRAIN_STEP,
   TRAIL_CAPACITY,
   TREE_VARIANTS,
+  buildOutdoorEnvironmentScene,
   cameraDipForAirTime,
   cameraRollTarget,
   cloudPuffSpecs,
   createBootGeometry,
+  createFabricWeaveTextures,
+  createSkiEdgeGeometry,
   createSkiGeometry,
   createTerrainHeightField,
   createTerrainNormalTexture,
   createTerrainRoughnessTexture,
+  DISTANT_RANGE,
   createTorsoGeometry,
   deterministicReplayPoses,
+  distantMountainGeometry,
+  distantMountainHeight,
+  distantMountainNormal,
+  distantMountainShade,
+  disposeEnvironmentScene,
   landingCompressionForTimer,
   landingEffectSpec,
   landingMistCount,
   landingScaleForTimer,
   landingSprayCount,
   leanTarget,
+  outdoorEnvironmentTokens,
   polePlantDue,
   polePlantSide,
   poseTargets,
@@ -67,6 +84,9 @@ import {
   skiSectionAt,
   skiTipLayout,
   snowCapTintHex,
+  skyCloudCoverage,
+  skyCloudThreshold,
+  skyGradientMix,
   snowStreakAngle,
   snowSurfaceFbm,
   snowflakeDrift,
@@ -77,11 +97,19 @@ import {
   sprayVisual,
   sunOffsetForWeather,
   taperedLimbGeometry,
+  applyTerrainSnowShader,
+  fabricWeaveHeight,
+  fabricWeaveNormalBytes,
+  fabricWeaveRoughnessBytes,
+  riderSecondaryMotion,
+  terrainBankFactor,
   terrainColorFactors,
   terrainGrainHeight,
   terrainGroomedBand,
   terrainGroomedHeight,
+  terrainMacroNoise,
   terrainNormalBytes,
+  terrainRunFactor,
   terrainRoughnessBytes,
   terrainSastrugiHeight,
   terrainTextureFilter,
@@ -95,7 +123,20 @@ import {
   treeLodSpecs,
   treeVariantIndex,
 } from "../src/view/renderer.ts";
-import { ENV_LIGHT_TOKENS, LOW_LIGHT_TOKENS, SKY_PRESETS, STYLE, isWeatherPreset } from "../src/style.ts";
+import {
+  ENV_LIGHT_TOKENS,
+  LOW_LIGHT_TOKENS,
+  OVERCAST_TOKENS,
+  SKY_PRESETS,
+  SKY_WEATHER_PRESETS,
+  STYLE,
+  TIME_PRESETS,
+  composeWeatherTokens,
+  isSkyWeather,
+  isTimePreset,
+  isWeatherPreset,
+  resolveSkySelection,
+} from "../src/style.ts";
 import { generateWorld, mulberry32 } from "../src/world/mountain.ts";
 import { MAX_SPEED } from "../src/config.ts";
 import { formatStartSummary, meterVisual } from "../src/ui/hud.ts";
@@ -807,26 +848,23 @@ test("山体着色参数：雪线、噪声裸岩、受光与分层对比度可�
   assert.ok(Number.isFinite(bad.rockMix + bad.facet + bad.shadow));
 });
 
-test("山体网格绘制顺序：背面带先于前坡绘制，避免规则锯齿与竖条（专家意见2 三-1 第3轮）", () => {
+test("山体网格绘制顺序：只绘制前坡各带，背面雾色带不再覆盖天空（专家意见2 三-1 / 专家意见3 三-1）", () => {
   for (const spec of RIDGE_SPECS) {
     const geometry = ridgeLayerGeometry(spec);
     const rows = geometry.rows;
-    const backBandTriangles = (geometry.columns - 1) * 2;
-    assert.equal(geometry.indices.length, (geometry.columns - 1) * (rows - 1) * 6, "三角形总数不变");
+    assert.equal(
+      geometry.indices.length,
+      (geometry.columns - 1) * (rows - 2) * 6,
+      "三角形数量应只包含前坡带（不含后坡背面带）",
+    );
     for (const index of geometry.indices) assert.ok(index < geometry.columns * rows, "索引应在顶点范围内");
-
-    // 前 (columns-1)×2 个三角形必须全部属于"峰线 → 后坡底"的背面带。
-    for (let t = 0; t < backBandTriangles; t++) {
+    // 前坡各带按 base → crest 自下而上输出，不再引用最后一行（后坡底/背面）。
+    for (let t = 0; t < geometry.indices.length / 3; t++) {
+      const band = Math.floor(t / ((geometry.columns - 1) * 2));
       for (let k = 0; k < 3; k++) {
-        const row = geometry.indices[t * 3 + k] % rows;
-        assert.ok(row === rows - 2 || row === rows - 1, `z=${spec.z} 第 ${t} 个三角形应属于背面带，实际行 ${row}`);
-      }
-    }
-    // 其余三角形（前坡）不再包含后坡底行。
-    for (let t = backBandTriangles; t < geometry.indices.length / 3; t++) {
-      for (let k = 0; k < 3; k++) {
-        const row = geometry.indices[t * 3 + k] % rows;
-        assert.ok(row < rows - 1, `z=${spec.z} 前坡带不应包含后坡底行（三角形 ${t}，行 ${row}）`);
+        const index = geometry.indices[t * 3 + k];
+        const row = index % rows;
+        assert.ok(row === band || row === band + 1, `z=${spec.z} 第 ${t} 个三角形应属于前坡带 ${band}，实际行 ${row}`);
       }
     }
   }
@@ -951,7 +989,7 @@ test("山体分层几何：近景最密并含悬崖带，峰线与剖面一致�
     assert.equal(layout[layout.length - 1].role, "back");
     assert.equal(layout[layout.length - 2].role, "crest");
     assert.equal(geometry.positions.length, geometry.columns * geometry.rows * 3);
-    assert.equal(geometry.indices.length, (geometry.columns - 1) * (geometry.rows - 1) * 6);
+    assert.equal(geometry.indices.length, (geometry.columns - 1) * (geometry.rows - 2) * 6);
     for (const value of geometry.positions) assert.ok(Number.isFinite(value));
     const crestRow = layout.findIndex((row) => row.role === "crest");
     for (let c = 0; c < geometry.columns; c++) {
@@ -1172,14 +1210,23 @@ test("特效/相机/落地纯函数：雪痕宽度、喷雪发射率与爆发、
   assert.ok(Math.abs(landingScaleForTimer(0.5) - 0.86) < 1e-12, "超出恢复时长的输入按起始压缩夹取");
 });
 
-test("天气预设：day 低/中档 token 解析正确，四组预设颜色/雾距/雪粒参数合法", () => {
+test("天气预设：时间 × 天气拆分后可独立组合，旧版四预设仍兼容（专家意见3 七）", () => {
   const hex = /^#[0-9a-f]{6}$/i;
   assert.equal(isWeatherPreset("day"), true);
   assert.equal(isWeatherPreset("dusk"), true);
   assert.equal(isWeatherPreset("dawn"), true);
   assert.equal(isWeatherPreset("snow"), true);
+  assert.equal(isWeatherPreset("clear"), false);
   assert.equal(isWeatherPreset("rain"), false);
   assert.equal(isWeatherPreset(null), false);
+  assert.equal(isTimePreset("day"), true);
+  assert.equal(isTimePreset("dawn"), true);
+  assert.equal(isTimePreset("dusk"), true);
+  assert.equal(isTimePreset("snow"), false);
+  assert.equal(isSkyWeather("clear"), true);
+  assert.equal(isSkyWeather("flurries"), true);
+  assert.equal(isSkyWeather("storm"), true);
+  assert.equal(isSkyWeather("snow"), false);
 
   for (const preset of ["day", "dusk", "dawn", "snow"] as const) {
     const tokens = SKY_PRESETS[preset];
@@ -1190,43 +1237,87 @@ test("天气预设：day 低/中档 token 解析正确，四组预设颜色/雾�
     assert.ok(tokens.fogNear > 0 && tokens.fogFar > tokens.fogNear);
     assert.ok(tokens.snowOpacity > 0 && tokens.snowOpacity <= 1);
     assert.ok(tokens.snowSizeScale > 0);
-    assert.ok(tokens.snowDensity > 0 && tokens.snowDensity <= 1, `${preset}.snowDensity 应在 (0,1]`);
+    assert.ok(tokens.snowDensity >= 0 && tokens.snowDensity <= 1, `${preset}.snowDensity 应在 [0,1]`);
     assert.ok(tokens.sunHeightScale > 0.25 && tokens.sunHeightScale <= 1.5, `${preset}.sunHeightScale 越界`);
+    assert.ok(tokens.cloudCover >= 0 && tokens.cloudCover <= 1, `${preset}.cloudCover 应在 [0,1]`);
+    assert.ok(tokens.horizonGlowStrength >= 0 && tokens.horizonGlowStrength <= 1);
   }
 
+  // 时间与天气拆成两个维度：三时间段 × 三天气均可组合，且不互相覆盖对方主导的参数。
+  for (const time of ["day", "dawn", "dusk"] as const) {
+    for (const weather of ["clear", "flurries", "storm"] as const) {
+      const tokens = composeWeatherTokens(time, weather, "med");
+      assert.match(tokens.skyZenith, hex);
+      assert.match(tokens.fogColor, hex);
+      assert.equal(tokens.cloudCover, SKY_WEATHER_PRESETS[weather].cloudCover);
+      assert.equal(tokens.sunHeightScale, TIME_PRESETS[time].sunHeightScale, "太阳高度只由时间段决定");
+      assert.equal(tokens.snowDensity, SKY_WEATHER_PRESETS[weather].snowDensity, "雪粒密度只由天气决定");
+    }
+  }
+  const dayClear = composeWeatherTokens("day", "clear", "med");
+  const dayStorm = composeWeatherTokens("day", "storm", "med");
+  const duskClear = composeWeatherTokens("dusk", "clear", "med");
+  const duskStorm = composeWeatherTokens("dusk", "storm", "med");
+  assert.equal(duskClear.skyZenith, TIME_PRESETS.dusk.skyZenith, "黄昏晴天保持暖色天空");
+  assert.match(duskStorm.skyZenith, hex, "黄昏暴雪仍为合法 hex");
+  const redOf = (value: string): number => Number.parseInt(value.slice(1, 3), 16);
+  assert.ok(redOf(duskStorm.skyHorizon) > redOf(dayStorm.skyHorizon), "黄昏暴雪天空仍保留暖色基调");
+  assert.ok(dayStorm.cloudCover > dayClear.cloudCover, "暴雪云量应高于晴天");
+  assert.ok(dayStorm.sunIntensity < dayClear.sunIntensity, "暴雪太阳被云层削弱");
+  assert.ok(dayStorm.hemiIntensity > dayClear.hemiIntensity, "暴雪漫射补光增强");
+  assert.ok(dayStorm.fogFar < dayClear.fogFar, "暴雪能见度收紧");
+  // 阴天混色发生在暴雪：天空/雾/雪面色向 OVERCAST_TOKENS 偏移，但不会完全变成灰色。
+  assert.notEqual(dayStorm.fogColor, dayClear.fogColor);
+  assert.notEqual(dayStorm.fogColor, OVERCAST_TOKENS.skyHorizon, "overcast<1 时保留部分时间基调");
+  assert.ok(dayStorm.horizonGlowStrength < dayClear.horizonGlowStrength, "阴天暖光带减弱");
+
+  // 低档白天沿用 LOW_LIGHT_TOKENS 补偿间接光；旧版四预设映射兼容。
   const dayLow = resolveWeatherTokens("day", "low");
   assert.equal(dayLow.hemiIntensity, LOW_LIGHT_TOKENS.hemiIntensity);
   assert.equal(dayLow.sunIntensity, LOW_LIGHT_TOKENS.sunIntensity);
   assert.equal(dayLow.fillIntensity, LOW_LIGHT_TOKENS.fillIntensity);
   assert.equal(dayLow.hemiSky, LOW_LIGHT_TOKENS.hemiSky);
+  assert.equal(dayLow.snowDensity, SKY_WEATHER_PRESETS.clear.snowDensity, "旧版 day = 白天 + 晴朗");
   const dayMed = resolveWeatherTokens("day", "med");
   assert.equal(dayMed.hemiIntensity, ENV_LIGHT_TOKENS.hemiIntensity);
   assert.equal(dayMed.fogColor, STYLE.skyHorizon);
-  assert.equal(dayMed.snowOpacity, 0.72);
+  assert.equal(dayMed.snowOpacity, SKY_WEATHER_PRESETS.clear.snowOpacity);
 
-  const snow = resolveWeatherTokens("snow", "low");
-  assert.equal(snow.fogNear, 30);
-  assert.equal(snow.fogFar, 190);
-  assert.equal(snow.sunIntensity, 1.3);
-  assert.equal(snow.hemiIntensity, 1.1);
-  assert.equal(snow.snowOpacity, 0.95);
-  assert.equal(snow.snowSizeScale, 1.25);
+  // 旧版 snow = 白天 + 暴雪（保持雾距/雪粒参数）。
+  const snowLow = resolveWeatherTokens("snow", "low");
+  assert.equal(snowLow.fogNear, 30);
+  assert.equal(snowLow.fogFar, 190);
+  assert.equal(snowLow.sunIntensity, LOW_LIGHT_TOKENS.sunIntensity * SKY_WEATHER_PRESETS.storm.sunIntensityScale);
+  assert.equal(snowLow.hemiIntensity, LOW_LIGHT_TOKENS.hemiIntensity * SKY_WEATHER_PRESETS.storm.hemiIntensityScale);
+  assert.equal(snowLow.snowOpacity, 0.95);
+  assert.equal(snowLow.snowSizeScale, 1.25);
 
   const dusk = resolveWeatherTokens("dusk", "high");
   assert.equal(dusk.fogFar, 300);
   assert.equal(dusk.sunIntensity, 1.7);
   const dawn = resolveWeatherTokens("dawn", "high");
   assert.equal(dawn.sunIntensity, 1.8);
+  assert.equal(dawn.fogFar, 320);
+
+  // URL 解析：新式 time/weather、旧式 weather 均可。
+  assert.deepEqual(resolveSkySelection({}), { time: "day", weather: "clear" });
+  assert.deepEqual(resolveSkySelection({ weather: "dusk" }), { time: "dusk", weather: "clear" });
+  assert.deepEqual(resolveSkySelection({ weather: "snow" }), { time: "day", weather: "storm" });
+  assert.deepEqual(resolveSkySelection({ time: "dawn", weather: "flurries" }), { time: "dawn", weather: "flurries" });
+  assert.deepEqual(resolveSkySelection({ time: "bogus", weather: "storm" }), { time: "day", weather: "storm" });
+  assert.deepEqual(resolveSkySelection({ time: "dusk", weather: "bogus" }), { time: "dusk", weather: "clear" });
 });
 
-test("天气太阳高度：白天最高、黄昏最低斜、暴雪偏平缓且偏移夹取安全", () => {
+test("天气太阳高度：白天最高、黄昏最低斜、暴雪不改变时间主导的太阳高度且偏移夹取安全", () => {
   const day = resolveWeatherTokens("day", "med");
   const dusk = resolveWeatherTokens("dusk", "high");
   const dawn = resolveWeatherTokens("dawn", "high");
   const snow = resolveWeatherTokens("snow", "high");
   assert.ok(dusk.sunHeightScale < day.sunHeightScale, "黄昏太阳应更低斜");
   assert.ok(dawn.sunHeightScale < day.sunHeightScale && dawn.sunHeightScale > dusk.sunHeightScale);
-  assert.ok(snow.sunHeightScale < day.sunHeightScale && snow.sunHeightScale > dusk.sunHeightScale, "暴雪偏平缓但不如黄昏低");
+  assert.equal(snow.sunHeightScale, day.sunHeightScale, "暴雪（白天）不改太阳高度；低斜由时间段决定");
+  const snowDuskHeight = composeWeatherTokens("dusk", "storm", "high").sunHeightScale;
+  assert.equal(snowDuskHeight, dusk.sunHeightScale, "黄昏暴雪仍是黄昏太阳高度");
   const dayOffset = sunOffsetForWeather(day.sunHeightScale);
   const duskOffset = sunOffsetForWeather(dusk.sunHeightScale);
   assert.deepEqual(dayOffset, { x: -70, y: 140, z: -50 });
@@ -1238,15 +1329,17 @@ test("天气太阳高度：白天最高、黄昏最低斜、暴雪偏平缓且�
   assert.equal(sunOffsetForWeather(-1).y, 35, "下限夹取 0.25");
 });
 
-test("暴雪天气雪粒密度：暴雪最密、晴天最稀疏且各预设不同", () => {
-  const day = resolveWeatherTokens("day", "med");
-  const dusk = resolveWeatherTokens("dusk", "high");
-  const dawn = resolveWeatherTokens("dawn", "high");
-  const snow = resolveWeatherTokens("snow", "high");
-  assert.ok(snow.snowDensity > day.snowDensity, "暴雪雪粒密度应高于晴天");
-  assert.ok(snow.snowDensity > dusk.snowDensity && snow.snowDensity > dawn.snowDensity);
-  assert.equal(snow.snowDensity, 1, "暴雪应保留全部雪粒");
-  assert.ok(day.snowDensity >= 0.5 && day.snowDensity < 1);
+test("暴雪天气雪粒密度：暴雪最密、晴朗几乎无雪粒，密度只由天气决定（专家意见3 七）", () => {
+  const dayClear = composeWeatherTokens("day", "clear", "med");
+  const dayFlurries = composeWeatherTokens("day", "flurries", "med");
+  const dayStorm = composeWeatherTokens("day", "storm", "med");
+  const duskClear = composeWeatherTokens("dusk", "clear", "high");
+  assert.equal(dayStorm.snowDensity, 1, "暴雪应保留全部雪粒");
+  assert.ok(dayStorm.snowDensity > dayFlurries.snowDensity && dayFlurries.snowDensity > dayClear.snowDensity);
+  assert.ok(dayClear.snowDensity <= 0.12, `晴朗白天几乎没有雪粒，实际 ${dayClear.snowDensity}`);
+  assert.equal(duskClear.snowDensity, dayClear.snowDensity, "时间不改变雪粒密度");
+  assert.equal(dayStorm.snowDensity, SKY_WEATHER_PRESETS.storm.snowDensity);
+  assert.ok(dayStorm.snowOpacity > dayClear.snowOpacity && dayStorm.snowSizeScale > dayClear.snowSizeScale);
   assert.notEqual(resolveWeatherTokens("day", "low").snowDensity, undefined);
 });
 
@@ -1600,4 +1693,304 @@ test("裸露岩壁与小型雪堆：固定种子确定性、全部位于雪道�
   }
   const other = sceneryExtraSpecs(7);
   assert.notDeepEqual(a, other, "不同种子应产生不同布置");
+});
+
+test("天空 Shader：连续渐变/太阳光晕/高空薄云，不再依赖顶点色插值（专家意见3 三-1）", () => {
+  // 着色器结构：按方向在片元中计算，含连续渐变、太阳光晕与 FBM 薄云，并走统一色调映射链路。
+  assert.match(SKY_VERTEX_SHADER, /vDir\s*=\s*normalize\(position\)/);
+  assert.match(SKY_FRAGMENT_SHADER, /uniform vec3 uZenith/);
+  assert.match(SKY_FRAGMENT_SHADER, /uniform vec3 uHorizon/);
+  assert.match(SKY_FRAGMENT_SHADER, /uniform vec3 uSunDir/);
+  assert.match(SKY_FRAGMENT_SHADER, /mix\(uHorizon,\s*uZenith,\s*pow\(up,\s*0\.85\)\)/);
+  assert.match(SKY_FRAGMENT_SHADER, /smoothstep\(0\.0,\s*0\.85,\s*max\(h,\s*0\.0\)\)/);
+  assert.match(SKY_FRAGMENT_SHADER, /pow\(s,\s*6\.0\)\s*\*\s*0\.34/);
+  assert.match(SKY_FRAGMENT_SHADER, /cloudFbm\(uv\)/);
+  assert.match(SKY_FRAGMENT_SHADER, /uCloudCover/);
+  assert.match(SKY_FRAGMENT_SHADER, /#include <tonemapping_fragment>/);
+  assert.match(SKY_FRAGMENT_SHADER, /#include <colorspace_fragment>/);
+  assert.doesNotMatch(SKY_FRAGMENT_SHADER, /vertexColors/, "天空不再使用顶点色插值");
+  // 所有 smoothstep 边界必须升序（避免依赖驱动对倒序边界的未定义行为）。
+  const edges = [...SKY_FRAGMENT_SHADER.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g)];
+  assert.ok(edges.length >= 3);
+  for (const match of edges) assert.ok(Number(match[1]) < Number(match[2]), `smoothstep 边界应升序：${match[0]}`);
+
+  // 高度渐变权重：0→1 单调递增并夹取；非有限输入安全回落。
+  assert.equal(skyGradientMix(0), 0);
+  assert.ok(Math.abs(skyGradientMix(0.85) - 1) < 1e-12);
+  assert.equal(skyGradientMix(2), 1);
+  assert.equal(skyGradientMix(-1), 0);
+  assert.equal(skyGradientMix(Number.NaN), 0);
+  let previous = -1;
+  for (let i = 0; i <= 20; i++) {
+    const value = skyGradientMix(i / 20);
+    assert.ok(value >= previous, "渐变权重应随高度单调递增");
+    assert.ok(value >= 0 && value <= 1);
+    previous = value;
+  }
+
+  // 薄云覆盖度：夹取安全；覆盖度越高阈值越低（云越密），且上下界始终留出羽化宽度。
+  assert.equal(skyCloudCoverage(Number.NaN), 0);
+  assert.equal(skyCloudCoverage(-2), 0);
+  assert.equal(skyCloudCoverage(4), 1);
+  const clear = skyCloudThreshold(0.18);
+  const storm = skyCloudThreshold(0.88);
+  assert.ok(storm.low < clear.low && storm.high < clear.high, "覆盖度越高云阈值越低");
+  for (const cover of [0, 0.18, 0.5, 0.88, 1]) {
+    const range = skyCloudThreshold(cover);
+    assert.ok(range.high - range.low >= 0.04, "羽化区间不应退化为硬边");
+  }
+});
+
+test("户外环境贴图：程序化天空/太阳/雪山/雪地场景替代 RoomEnvironment（专家意见3 六）", () => {
+  const tokens = composeWeatherTokens("dusk", "clear", "med");
+  const palette = outdoorEnvironmentTokens(tokens);
+  const hex = /^#[0-9a-f]{6}$/i;
+  for (const key of ["zenith", "horizon", "ground", "mountain", "sunColor"] as const) {
+    assert.match(palette[key], hex, `palette.${key} 应为 hex`);
+  }
+  assert.equal(palette.zenith, tokens.skyZenith, "天顶色取自当前天气");
+  assert.equal(palette.horizon, tokens.skyHorizon);
+  assert.notEqual(palette.mountain, palette.horizon, "远山轮廓应比地平线雾更深");
+  assert.ok(Number.isFinite(palette.sunDir.y) && palette.sunDir.y > 0, "太阳方向应在地平线以上");
+
+  const scene = buildOutdoorEnvironmentScene(tokens);
+  const sky = scene.getObjectByName("env-sky") as THREE.Mesh | undefined;
+  const ground = scene.getObjectByName("env-ground") as THREE.Mesh | undefined;
+  const mountains = scene.getObjectByName("env-mountains") as THREE.Group | undefined;
+  assert.ok(sky && ground && mountains, "环境场景应包含天空、雪地与远山");
+  assert.ok(sky.material instanceof THREE.ShaderMaterial && sky.material.side === THREE.BackSide, "环境天空应为内视渐变穹顶");
+  assert.ok(mountains.children.length >= 12, "环状远山应有足够剪影");
+  const rockCount = scene.children.length;
+  assert.ok(rockCount >= 3);
+  disposeEnvironmentScene(scene);
+  assert.equal(scene.children.length, 0, "dispose 后场景应清空");
+});
+
+test("远景二维山体：高度场有纵深/峰谷、法线由真实坡度计算、着色随海拔与太阳变化（专家意见3 三-2）", () => {
+  // 确定性 + 有界。
+  const zMid = 1050;
+  const xs: number[] = [];
+  for (let x = DISTANT_RANGE.minX; x <= DISTANT_RANGE.maxX; x += 15) xs.push(distantMountainHeight(x, zMid));
+  assert.deepEqual(xs, xs.map((_, i) => distantMountainHeight(DISTANT_RANGE.minX + i * 15, zMid)));
+  for (const value of xs) assert.ok(Number.isFinite(value) && value >= -10 && value <= 430);
+  // 沿 x 有多座峰与谷（不是单峰/平面）。
+  let peaks = 0;
+  let valleys = 0;
+  for (let i = 1; i < xs.length - 1; i++) {
+    if (xs[i] > xs[i - 1] && xs[i] >= xs[i + 1] && xs[i] > 140) peaks += 1;
+    if (xs[i] < xs[i - 1] && xs[i] <= xs[i + 1] && xs[i] < 110) valleys += 1;
+  }
+  assert.ok(peaks >= 4, `远景应有多座可辨识山峰，实际 ${peaks}`);
+  assert.ok(valleys >= 3, `峰间应有谷地，实际 ${valleys}`);
+  assert.ok(Math.max(...xs) > 230, `远景主峰应有足够体量，实际 ${Math.max(...xs)}`);
+
+  // 沿纵深变化：同一 x 在 z 变化时高度不是常数（二维高度场，而非沿 x 的剪影）。
+  let depthVariation = 0;
+  for (let z = DISTANT_RANGE.minZ; z <= DISTANT_RANGE.maxZ; z += 15) {
+    depthVariation += Math.abs(distantMountainHeight(0, z) - distantMountainHeight(0, z - 15));
+  }
+  assert.ok(depthVariation > 200, `山体应沿纵深显著变化，实际累计 ${depthVariation}`);
+  // 前缘山脚低、纵深腹地高（与近景山脊衔接）。
+  let frontMax = 0;
+  let backMax = 0;
+  for (let x = DISTANT_RANGE.minX; x <= DISTANT_RANGE.maxX; x += 30) {
+    frontMax = Math.max(frontMax, distantMountainHeight(x, DISTANT_RANGE.minZ));
+    backMax = Math.max(backMax, distantMountainHeight(x, zMid));
+  }
+  assert.ok(backMax > frontMax * 1.6, `前缘山脚应明显低于山体，front=${frontMax} back=${backMax}`);
+
+  // 法线：由中心差分得到，ny>0；非有限输入安全回落。
+  const normal = distantMountainNormal(120, zMid);
+  assert.ok(Number.isFinite(normal.nx) && Number.isFinite(normal.ny) && Number.isFinite(normal.nz));
+  assert.ok(normal.ny > 0 && normal.ny <= 1);
+  assert.ok(normal.slope >= 0);
+  const fallbackNormal = distantMountainNormal(Number.NaN, Number.NaN);
+  assert.ok(Number.isFinite(fallbackNormal.nx + fallbackNormal.ny + fallbackNormal.nz));
+
+  // 着色：雪+岩互补；受光因子随太阳高度变化；高海拔缓坡比陡坡更多积雪。
+  const shade = distantMountainShade(120, zMid, 1);
+  assert.ok(Math.abs(shade.snow + shade.rock - 1) < 1e-12);
+  assert.ok(shade.light >= 0 && shade.light <= 1 && shade.altitude >= 0 && shade.altitude <= 1);
+  let litDiff = 0;
+  let steepSnow = 0;
+  let gentleSnow = 0;
+  let steepCount = 0;
+  let gentleCount = 0;
+  for (let x = -900; x <= 900; x += 45) {
+    for (let z = DISTANT_RANGE.minZ + 60; z <= 1150; z += 60) {
+      const high = distantMountainShade(x, z, 1);
+      const low = distantMountainShade(x, z, 0.45);
+      litDiff += Math.abs(high.light - low.light);
+      if (high.slope > 1.1) {
+        steepSnow += high.snow;
+        steepCount += 1;
+      } else if (high.slope < 0.55) {
+        gentleSnow += high.snow;
+        gentleCount += 1;
+      }
+    }
+  }
+  assert.ok(litDiff > 1, "太阳高度降低应改变远景山体受光分布");
+  assert.ok(gentleCount > 0 && steepCount > 0);
+  assert.ok(gentleSnow / gentleCount > steepSnow / steepCount, "缓坡应比陡坡覆盖更多积雪");
+  const bad = distantMountainShade(Number.NaN, Number.NaN, Number.NaN);
+  assert.ok(Number.isFinite(bad.snow + bad.rock + bad.light + bad.slope + bad.altitude));
+
+  // 网格：二维行列、索引完整、从后向前输出（首三角形属于最后两行，保证前坡遮挡后坡）。
+  const geometry = distantMountainGeometry();
+  assert.equal(geometry.columns, DISTANT_RANGE.columns);
+  assert.equal(geometry.rows, DISTANT_RANGE.rows);
+  assert.equal(geometry.positions.length, geometry.columns * geometry.rows * 3);
+  assert.equal(geometry.indices.length, (geometry.columns - 1) * (geometry.rows - 1) * 6);
+  for (const value of geometry.positions) assert.ok(Number.isFinite(value));
+  const firstRow = Math.floor(geometry.indices[0] / geometry.columns);
+  assert.equal(firstRow, geometry.rows - 2, "应从最后一行（最远处）开始输出三角形");
+  const zMin = geometry.positions[2];
+  const zMax = geometry.positions[(geometry.columns * geometry.rows - 1) * 3 + 2];
+  assert.ok(Math.abs(zMin - DISTANT_RANGE.minZ) < 1e-6 && Math.abs(zMax - DISTANT_RANGE.maxZ) < 1e-6);
+});
+
+test("雪面四层材质：低频雪包打破重复、雪道两侧积雪堆积且中心平整、只改着色不改物理高度（专家意见3 四）", () => {
+  // 低频二维雪包噪声：确定、有界、变化尺度远大于贴图重复单元 16 m。
+  const samples: number[] = [];
+  for (let z = 100; z <= 380; z += 20) samples.push(terrainMacroNoise(10, z));
+  assert.deepEqual(samples, samples.map((_, i) => terrainMacroNoise(10, 100 + i * 20)));
+  for (const value of samples) assert.ok(value >= 0 && value <= 1);
+  assert.ok(Math.max(...samples) - Math.min(...samples) > 0.08, "低频雪包应有可见起伏");
+  const nearDiff = Math.abs(terrainMacroNoise(10, 100) - terrainMacroNoise(10, 102));
+  const farDiff = Math.abs(terrainMacroNoise(10, 100) - terrainMacroNoise(10, 150));
+  assert.ok(farDiff > nearDiff, "雪包应为低频：50 m 变化应大于 2 m 变化");
+  assert.ok(Number.isFinite(terrainMacroNoise(Number.NaN, Number.NaN)));
+
+  // 两侧雪堆：中心为 0、靠近雪道边缘达到峰值、向外衰减；左右对称；非有限输入安全。
+  // 雪道半宽 z=415 时约 55 m（40→70 线性）。
+  const hw = 40 + (30 * 415) / 830;
+  assert.equal(terrainBankFactor(0, 415), 0, "雪道中心相对平整，无堆积");
+  assert.equal(terrainBankFactor(hw * 0.4, 415), 0, "雪道内侧中线区不应有雪堆");
+  const edge = terrainBankFactor(hw * 0.95, 415);
+  assert.ok(edge > 0.75, `雪道边缘应形成积雪堆积，实际 ${edge}`);
+  assert.ok(terrainBankFactor(hw * 1.5, 415) < edge, "越过雪道向外应衰减");
+  assert.ok(Math.abs(terrainBankFactor(hw * 0.95, 415) - terrainBankFactor(-hw * 0.95, 415)) < 1e-12);
+  assert.ok(Number.isFinite(terrainBankFactor(Number.NaN, Number.NaN)));
+
+  // 压雪区系数：中心 1（平整压雪），道外 0（自然雪面）。
+  assert.equal(terrainRunFactor(0, 415), 1);
+  assert.equal(terrainRunFactor(hw * 1.4, 415), 0);
+  assert.ok(terrainRunFactor(hw * 0.9, 415) > 0 && terrainRunFactor(hw * 0.9, 415) < 1);
+  assert.ok(Number.isFinite(terrainRunFactor(Number.NaN, Number.NaN)));
+  assert.ok(TERRAIN_MACRO_NORMAL_STRENGTH > 0 && TERRAIN_BANK_NORMAL_STRENGTH > 0);
+
+  // Shader 片段：世界坐标低频噪声 + 两侧雪堆 + 雪道压平，且走廊常量与配置同步。
+  assert.ok(TERRAIN_MACRO_SHADER_GLSL.includes("terrainSnowMacro"));
+  assert.ok(TERRAIN_MACRO_SHADER_GLSL.includes("terrainSnowBank"));
+  assert.ok(TERRAIN_MACRO_SHADER_GLSL.includes("terrainSnowRun"));
+  assert.ok(TERRAIN_MACRO_SHADER_GLSL.includes("40.0") && TERRAIN_MACRO_SHADER_GLSL.includes("70.0"));
+  assert.ok(TERRAIN_MACRO_SHADER_GLSL.includes("830.0"));
+
+  // 材质注入：顶点着色器写世界坐标 varying，片元按 color/roughness/normal 三处注入。
+  const material = new THREE.MeshStandardMaterial();
+  applyTerrainSnowShader(material);
+  assert.equal(material.customProgramCacheKey(), "terrain-snow-macro-v1");
+  const shader = {
+    vertexShader: "#include <common>\n#include <begin_vertex>",
+    fragmentShader:
+      "#include <common>\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <normal_fragment_maps>",
+  } as unknown as THREE.WebGLProgramParametersWithUniforms;
+  material.onBeforeCompile(shader, {} as unknown as THREE.WebGLRenderer);
+  assert.ok(shader.vertexShader.includes("varying vec3 vSnowWorld;"));
+  assert.ok(shader.vertexShader.includes("vSnowWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;"));
+  assert.ok(shader.fragmentShader.includes("varying vec3 vSnowWorld;"));
+  assert.ok(shader.fragmentShader.includes("terrainMacroValue = terrainSnowMacro(vSnowWorld.xz)"));
+  assert.ok(shader.fragmentShader.includes("roughnessFactor + (terrainMacroValue - 0.5)"));
+  assert.ok(shader.fragmentShader.includes("terrainSnowGradient"));
+  assert.ok(shader.fragmentShader.includes("viewMatrix * vec4(terrainSnowGradient"));
+  // 物理高度场不受材质细节影响。
+  assert.equal(readFileSync(new URL("../src/sim/heightfield.ts", import.meta.url), "utf8").includes("terrainSnowMacro"), false);
+});
+
+test("骑手材质细节：织物法线/粗糙度可平铺、雪板金属板刃、压刃次级跟随（专家意见3 五）", () => {
+  // 织物交织高度：周期可无缝平铺、确定、有界。
+  const size = FABRIC_WEAVE_SIZE;
+  for (let i = 0; i < 12; i++) {
+    const x = (i * 7) % size;
+    const y = (i * 11) % size;
+    const h = fabricWeaveHeight(x, y, size);
+    assert.ok(h >= 0 && h <= 1);
+    assert.equal(h, fabricWeaveHeight(x + size, y, size), "织物高度沿 x 应周期平铺");
+    assert.equal(h, fabricWeaveHeight(x, y + size, size), "织物高度沿 y 应周期平铺");
+    assert.equal(h, fabricWeaveHeight(x, y, size));
+  }
+  assert.ok(Number.isFinite(fabricWeaveHeight(Number.NaN, Number.NaN, Number.NaN)));
+
+  // 法线贴图字节：RG 围绕 0.5 小幅摆动（极细微）、B 接近 1（法线朝外）。
+  const normal = fabricWeaveNormalBytes(size);
+  assert.equal(normal.length, size * size * 4);
+  let rgDeviation = 0;
+  let blueMin = 255;
+  for (let i = 0; i < normal.length; i += 4) {
+    rgDeviation = Math.max(rgDeviation, Math.abs(normal[i] - 128), Math.abs(normal[i + 1] - 128));
+    blueMin = Math.min(blueMin, normal[i + 2]);
+    assert.equal(normal[i + 3], 255);
+  }
+  assert.ok(rgDeviation > 2 && rgDeviation < 90, `织物法线应细微可见，实际最大偏移 ${rgDeviation}`);
+  assert.ok(blueMin > 150, "法线 B 通道应保持朝外");
+  // 粗糙度字节：G 通道 0.78–0.99，有细微变化。
+  const rough = fabricWeaveRoughnessBytes(size);
+  assert.equal(rough.length, size * size * 4);
+  let roughMin = 255;
+  let roughMax = 0;
+  for (let i = 0; i < rough.length; i += 4) {
+    assert.equal(rough[i], rough[i + 1]);
+    roughMin = Math.min(roughMin, rough[i]);
+    roughMax = Math.max(roughMax, rough[i]);
+  }
+  assert.ok(roughMin >= Math.floor(0.78 * 255) && roughMax <= Math.floor(0.99 * 255) + 1);
+  assert.ok(roughMax - roughMin > 4, "织物粗糙度应有细微起伏");
+
+  const textures = createFabricWeaveTextures(Number.NaN);
+  assert.equal(textures.normal.wrapS, THREE.RepeatWrapping);
+  assert.equal(textures.roughness.wrapT, THREE.RepeatWrapping);
+  assert.equal(textures.normal.repeat.x, FABRIC_WEAVE_REPEAT);
+  assert.equal(textures.roughness.minFilter, THREE.LinearMipmapLinearFilter);
+  assert.equal(textures.normal.generateMipmaps, true);
+
+  // 雪板金属板刃：覆盖全长、位于板侧外缘、左右对称、法线朝外。
+  for (const side of [-1, 1]) {
+    const edge = createSkiEdgeGeometry(side);
+    const pos = edge.getAttribute("position") as THREE.BufferAttribute;
+    const nrm = edge.getAttribute("normal") as THREE.BufferAttribute;
+    assert.ok(pos.count > 60);
+    let zMin = Infinity;
+    let zMax = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      assert.ok(Number.isFinite(x + y + z));
+      assert.ok(side > 0 ? x === 0 || x > 0 : x === 0 || x < 0, "板刃应位于对应侧");
+      zMin = Math.min(zMin, z);
+      zMax = Math.max(zMax, z);
+      assert.ok(side > 0 ? nrm.getX(i) > 0.5 : nrm.getX(i) < -0.5, "板刃法线应朝板侧外方");
+    }
+    assert.ok(zMin < -1 && zMax > 1.25, "板刃应覆盖板尾到板头");
+  }
+
+  // 压刃次级跟随：幅度克制、随 edge 镜像、落地与腾空前压/抬起、非有限输入安全。
+  const upright = riderSecondaryMotion(0, true);
+  assert.equal(upright.packRoll, 0);
+  assert.equal(upright.packPitch, 0);
+  assert.equal(upright.jacketRoll, 0);
+  const carve = riderSecondaryMotion(1, true);
+  const carveOpposite = riderSecondaryMotion(-1, true);
+  assert.ok(carve.packRoll < -0.08 && carve.packRoll > -0.25, "背包侧倾应轻微可辨");
+  assert.ok(carve.jacketRoll < 0 && Math.abs(carve.jacketRoll) < Math.abs(carve.packRoll), "雪服扭转应小于背包跟随");
+  assert.ok(carve.packPitch < 0, "压刃时背包略前压");
+  assert.equal(carveOpposite.packRoll, -carve.packRoll);
+  assert.equal(carveOpposite.jacketRoll, -carve.jacketRoll);
+  const air = riderSecondaryMotion(0, false);
+  assert.ok(air.packPitch > 0, "腾空时背包略抬起");
+  const landed = riderSecondaryMotion(1, true, 1);
+  assert.ok(landed.packPitch > carve.packPitch, "落地压缩时背包进一步前压");
+  const bad = riderSecondaryMotion(Number.NaN, true, Number.NaN);
+  assert.ok(Number.isFinite(bad.packRoll + bad.packPitch + bad.jacketRoll));
 });

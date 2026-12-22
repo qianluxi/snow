@@ -147,15 +147,18 @@ test("画面验收：山体有纵深、森林丰富、人物/雪板/跳台成形
   assert.ok(geometries[0].rows > geometries[2].rows, "近景山体应比远景更精细");
 
   const world = generateWorld(20261219);
-  assert.ok(world.trees.length >= 300, `森林应达到 300 棵以上，实际 ${world.trees.length}`);
+  assert.ok(world.trees.length >= 500, `森林应达到 500 棵以上，实际 ${world.trees.length}`);
   const zones = { edge: 0, near: 0, mid: 0, far: 0 };
   for (const tree of world.trees) zones[treeZoneFor(tree)] += 1;
-  assert.ok(zones.near >= 60 && zones.mid >= 80 && zones.far >= 60, `森林分区应齐全：${JSON.stringify(zones)}`);
+  assert.ok(zones.near >= 120 && zones.mid >= 160 && zones.far >= 90, `森林分区应齐全：${JSON.stringify(zones)}`);
   assert.equal(new Set(world.trees.map((tree) => tree.variant)).size, 5, "应覆盖 5 种松树轮廓");
   assert.equal(
     TREE_ZONE_COUNTS.edge + TREE_ZONE_COUNTS.near + TREE_ZONE_COUNTS.mid + TREE_ZONE_COUNTS.far,
-    360,
+    600,
   );
+  // 形态变化：宽度与倾斜不全相同（专家意见3 三-3）。
+  assert.ok(new Set(world.trees.map((tree) => tree.width)).size > 20, "树冠宽度应有变化");
+  assert.ok(new Set(world.trees.map((tree) => tree.tilt)).size > 100, "树体倾斜应有变化");
 
   const board = skiBoardLayout();
   const tip = skiTipLayout();

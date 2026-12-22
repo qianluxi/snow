@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { BrowserSession, ensureBuild, parseOption, requireQualityArg, root, sleep, waitFor } from "./lib/cdp.mjs";
+import { BrowserSession, ensureBuild, gitRevision, parseOption, requireQualityArg, root, sleep, waitFor } from "./lib/cdp.mjs";
 
 const argv = process.argv.slice(2);
 const log = (...parts) => console.log("[bench]", ...parts);
@@ -88,6 +88,7 @@ async function main() {
     const output = {
       quality,
       seed,
+      ...gitRevision(),
       capturedAt: new Date().toISOString(),
       software,
       rendererInfo: telemetry.rendererInfo ?? null,
@@ -108,7 +109,8 @@ async function main() {
       throw new Error(`bench: 页面控制台/异常错误:\n${session.pageErrors.join("\n")}`);
     }
     log(
-      `quality=${quality} software=${software} rAF p50=${raf.p50.toFixed(1)}ms p95=${raf.p95.toFixed(1)}ms ` +
+      `quality=${quality} commit=${output.gitCommit ?? "unknown"}${output.gitDirty ? " (dirty)" : ""} software=${software} ` +
+        `rAF p50=${raf.p50.toFixed(1)}ms p95=${raf.p95.toFixed(1)}ms ` +
         `| finish p50=${bench.finishMs.p50.toFixed(1)}ms p95=${bench.finishMs.p95.toFixed(1)}ms ` +
         `| gpuTimerMs=${bench.gpuTimerMs === null ? "n/a" : bench.gpuTimerMs.toFixed(2)} ` +
         `| calls=${telemetry.render.calls} tris=${telemetry.render.triangles} points=${telemetry.render.points}`,

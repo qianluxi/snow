@@ -55,19 +55,29 @@ test("树木岩石碰撞会阻挡并减速", () => {
   assert.ok(Number.isFinite(state.x + state.z));
 });
 
-test("森林分区密度：总数 300–400、近侧最密、远景填补山脚（专家意见2 三-2）", () => {
+test("森林分区密度：总数 600、近侧松树群+中景森林带+山脚远景齐备（专家意见3 三-3）", () => {
   const world = generateWorld(20261219);
   const total = TREE_ZONE_COUNTS.edge + TREE_ZONE_COUNTS.near + TREE_ZONE_COUNTS.mid + TREE_ZONE_COUNTS.far;
-  assert.equal(total, 360);
-  assert.ok(world.trees.length >= 300 && world.trees.length <= 400, `树木总数应在 300–400，实际 ${world.trees.length}`);
+  assert.equal(total, 600);
+  assert.ok(world.trees.length >= 500 && world.trees.length <= 600, `树木总数应在 500–600，实际 ${world.trees.length}`);
   assert.ok(world.trees.length > 190, "应多于旧实现的 190 棵");
 
   const zones = { edge: 0, near: 0, mid: 0, far: 0 };
   for (const tree of world.trees) zones[treeZoneFor(tree)] += 1;
   assert.ok(zones.edge >= 10, `雪道边缘树应保留，实际 ${zones.edge}`);
-  assert.ok(zones.near >= 60, `近侧应形成密集松树群，实际 ${zones.near}`);
-  assert.ok(zones.mid >= 80, `中景应形成森林带，实际 ${zones.mid}`);
-  assert.ok(zones.far >= 60, `远景应填补山脚，实际 ${zones.far}`);
+  assert.ok(zones.near >= 120, `近侧应形成密集松树群，实际 ${zones.near}`);
+  assert.ok(zones.mid >= 160, `中景应形成森林带，实际 ${zones.mid}`);
+  assert.ok(zones.far >= 90, `远景应填补山脚，实际 ${zones.far}`);
+  // 形态变化：每棵树有宽度与倾斜差异，且取值在约定范围内。
+  const widths = world.trees.map((tree) => tree.width ?? 1);
+  const tilts = world.trees.map((tree) => tree.tilt ?? 0);
+  for (const tree of world.trees) {
+    assert.ok(Number.isFinite(tree.width) && (tree.width as number) >= 0.82 - 1e-9 && (tree.width as number) <= 1.14 + 1e-9);
+    assert.ok(Number.isFinite(tree.tilt) && Math.abs(tree.tilt as number) <= 0.11 + 1e-9);
+  }
+  assert.ok(Math.max(...widths) - Math.min(...widths) > 0.2, "树冠宽度应有明显变化");
+  assert.ok(Math.max(...tilts) - Math.min(...tilts) > 0.15, "树体倾斜应有明显变化");
+  assert.ok(new Set(widths.map((w) => w.toFixed(2))).size >= 20, "宽度应有多种离散取值");
 
   // 雪道外侧不得出现紧贴雪道中线的树；近景树轮廓更大。
   for (const tree of world.trees) {

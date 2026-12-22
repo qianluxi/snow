@@ -11,6 +11,22 @@ export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const QUALITY_TIERS = ["low", "med", "high"];
 
+/** 读取当前 Git 提交信息（专家意见3 八：基准/截图报告写入源码 SHA）。 */
+export function gitRevision() {
+  const run = (args) => {
+    const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    return result.status === 0 ? result.stdout.trim() : null;
+  };
+  const commit = run(["rev-parse", "HEAD"]);
+  const branch = run(["rev-parse", "--abbrev-ref", "HEAD"]);
+  const status = run(["status", "--porcelain"]);
+  return {
+    gitCommit: commit,
+    gitBranch: branch,
+    gitDirty: status === null ? null : status.length > 0,
+  };
+}
+
 export function parseOption(argv, name) {
   const prefix = `--${name}=`;
   for (let i = 0; i < argv.length; i++) {

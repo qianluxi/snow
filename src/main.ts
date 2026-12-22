@@ -4,7 +4,7 @@ import { combineSkiInput, Input } from "./input.ts";
 import { loadLegacySave, loadSave, recordRun, type LegacySaveV1, type SaveData } from "./persistence.ts";
 import { detectQuality, readDprParam } from "./quality.ts";
 import { createSkiState, resetSkiState, stepSki, type SkiState } from "./sim/ski.ts";
-import { isWeatherPreset } from "./style.ts";
+import { resolveSkySelection } from "./style.ts";
 import { TouchControls } from "./touch.ts";
 import { Hud } from "./ui/hud.ts";
 import {
@@ -65,11 +65,15 @@ const seed = readSeed();
 const testMode = readQuery("test") === "1";
 const captureMode = readQuery("capture") === "1";
 const quality = detectQuality(window.location.search);
-const weatherParam = readQuery("weather");
-const weather = isWeatherPreset(weatherParam) ? weatherParam : "day";
+const skySelection = resolveSkySelection({ weather: readQuery("weather"), time: readQuery("time") });
 const dprOverride = readDprParam(window.location.search);
 const world = generateWorld(seed);
-const renderer = new Renderer(app, world, { quality: quality.tier, weather, dpr: dprOverride });
+const renderer = new Renderer(app, world, {
+  quality: quality.tier,
+  time: skySelection.time,
+  sky: skySelection.weather,
+  dpr: dprOverride,
+});
 const hud = new Hud(hudRoot);
 const touch = new TouchControls(hudRoot, { force: readQuery("touch") === "1" });
 const input = new Input(window);
