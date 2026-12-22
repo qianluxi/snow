@@ -647,6 +647,28 @@ export interface SkiBindingSpec {
   leverY: number;
 }
 
+export interface SkiBoardSegment {
+  z: number;
+  y: number;
+  width: number;
+  length: number;
+  rx: number;
+}
+
+/**
+ * 纯函数：雪板板身分段布局（专家意见2 五-3「加强雪板几何」）。
+ * 板腰收窄形成侧切、板头/板尾更宽，板尾略上翘；各段首尾相接，从板尾排到板头过渡段。
+ */
+export function skiBoardLayout(): readonly SkiBoardSegment[] {
+  return [
+    { z: -0.93, y: 0.064, width: 0.25, length: 0.2, rx: 0.08 },
+    { z: -0.64, y: 0.05, width: 0.255, length: 0.38, rx: 0 },
+    { z: -0.2, y: 0.05, width: 0.225, length: 0.5, rx: 0 },
+    { z: 0.26, y: 0.05, width: 0.25, length: 0.42, rx: 0 },
+    { z: 0.62, y: 0.05, width: 0.262, length: 0.3, rx: 0 },
+  ];
+}
+
 /** 纯函数：雪板前后固定器/释放杆锚点（专家意见 #4：固定器细节）。 */
 export function skiBindingSpec(): SkiBindingSpec {
   return { toeZ: 0.22, heelZ: -0.26, plateY: 0.12, leverY: 0.185 };
@@ -3080,15 +3102,18 @@ export class Renderer {
       return mesh;
     };
 
-    // 双板：板身 + 四段弧形上翘板头 + 前后固定器/释放杆 + 靴筒，绕前进轴（z）滚转模拟压刃。
+    // 双板：侧切板身 + 四段弧形上翘板头 + 前后固定器/释放杆 + 靴筒，绕前进轴（z）滚转模拟压刃。
     const skiPivots: THREE.Group[] = [];
     const tipLayout = skiTipLayout();
+    const boardLayout = skiBoardLayout();
     const binding = skiBindingSpec();
     for (const side of [-1, 1]) {
       const ski = new THREE.Group();
       ski.position.set(side * 0.3, 0, 0);
       body.add(ski);
-      add(ski, new THREE.BoxGeometry(0.24, 0.075, 1.8), skiMat, 0, 0.05, -0.12);
+      for (const segment of boardLayout) {
+        add(ski, new THREE.BoxGeometry(segment.width, 0.075, segment.length), skiMat, 0, segment.y, segment.z, segment.rx);
+      }
       for (const segment of tipLayout) {
         add(
           ski,

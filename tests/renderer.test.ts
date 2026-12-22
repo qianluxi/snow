@@ -50,6 +50,7 @@ import {
   rockVariantIndex,
   sceneryExtraSpecs,
   skiBindingSpec,
+  skiBoardLayout,
   skiTipLayout,
   snowCapTintHex,
   snowStreakAngle,
@@ -143,6 +144,30 @@ test("雪杖植杖手侧：右转收刃植左杖、左转收刃植右杖且非�
   assert.equal(polePlantSide(Number.NaN, Number.NaN), -1);
   const sides = [polePlantSide(0.4, 0), polePlantSide(-0.4, 0)];
   assert.notEqual(sides[0], sides[1], "两个方向的换刃应交替左右植杖");
+});
+
+test("雪板几何：侧切板腰、板尾上翘且分段连续（专家意见2 五-3 雪板几何）", () => {
+  const board = skiBoardLayout();
+  assert.ok(board.length >= 4, "板身应由多段组成");
+  for (let i = 1; i < board.length; i++) {
+    const previousEnd = board[i - 1].z + board[i - 1].length / 2;
+    const start = board[i].z - board[i].length / 2;
+    assert.ok(Math.abs(start - previousEnd) < 1e-9, `板身分段应首尾相接：${start} vs ${previousEnd}`);
+    assert.ok(board[i].z > board[i - 1].z, "分段应从板尾排向板头");
+  }
+  const waist = board.reduce((narrowest, segment) => (segment.width < narrowest.width ? segment : narrowest));
+  assert.ok(waist.width < board[0].width, "板腰应比板尾窄（侧切）");
+  assert.ok(waist.width < board[board.length - 1].width, "板腰应比板头过渡段窄（侧切）");
+  assert.ok(board[0].y > board[1].y, "板尾应略高于板身");
+  assert.ok(board[0].rx !== 0, "板尾应带上翘角");
+  for (const segment of board) {
+    assert.ok(segment.width > 0 && segment.length > 0);
+    assert.ok(Number.isFinite(segment.z + segment.y + segment.width + segment.length + segment.rx));
+  }
+  // 板头过渡段应与第一段弧形板头相接。
+  const tip = skiTipLayout();
+  const boardEnd = board[board.length - 1].z + board[board.length - 1].length / 2;
+  assert.ok(Math.abs(boardEnd - (tip[0].z - tip[0].length / 2)) < 1e-9, "板身末端应接板头第一段");
 });
 
 test("滑雪者细节：四段弧形板头单调上翘收窄，固定器趾/跟锚点合法", () => {
