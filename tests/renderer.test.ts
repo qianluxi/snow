@@ -317,6 +317,19 @@ test("顶点色压雪带限：波长 ≥ 4×顶点间距，高频条纹交给法
   assert.notEqual(terrainGroomedHeight(1, 10, 64), terrainGroomedHeight(2, 10, 64));
 });
 
+test("喷雪粒子透明度：寿命归零时平滑衰减到 0，无消失跳变（专家意见2 P1）", () => {
+  assert.equal(sprayVisual(0, 1).opacity, 0, "寿命结束时透明度必须为 0");
+  assert.equal(sprayVisual(1, 1).opacity, 0.9, "满寿命保持原峰值透明度");
+  assert.ok(sprayVisual(0.01, 1).opacity < 0.02, "寿命接近零时透明度应接近 0");
+  assert.ok(sprayVisual(0.001, 1).opacity < 0.01, "消失前不应残留可见透明度");
+  for (let t = 0; t < 1; t += 0.1) {
+    assert.ok(sprayVisual(t + 0.1, 1).opacity > sprayVisual(t, 1).opacity, "透明度应随剩余寿命单调上升");
+  }
+  assert.equal(sprayVisual(0.5, 2).opacity, sprayVisual(0.25, 1).opacity, "按剩余寿命比例归一");
+  assert.equal(sprayVisual(0, 1, 1.45).opacity, 0, "粒径缩放不应改变归零透明度");
+  assert.equal(sprayVisual(Number.NaN, 1).opacity, 0, "非有限寿命按 0 处理");
+});
+
 test("喷雪 Shader：smoothstep 边界升序，不依赖 edge0>edge1 的未定义行为（专家意见2 P1）", () => {
   const edges = (source: string): [number, number][] =>
     [...source.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g)].map((match) => [

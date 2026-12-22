@@ -170,13 +170,14 @@ export const SPRAY_FRAGMENT_SHADER = `
 /**
  * 纯函数：喷雪粒子视觉参数——随寿命衰减缩小并变淡，形成雪粉而非固定大小白点。
  * scale 用于区分雪雾（大团）、后喷（中）、刻滑扇形（细粉），夹取到 0.4–2。
+ * 透明度随剩余寿命线性衰减到 0（专家意见2 P1）：旧实现寿命归零时仍有 0.18，会在消失瞬间跳变闪烁。
  */
 export function sprayVisual(life: number, maxLife: number, scale = 1): { size: number; opacity: number } {
   const max = Number.isFinite(maxLife) && maxLife > 0 ? maxLife : 1;
   const remaining = Number.isFinite(life) ? clamp(life, 0, max) : 0;
   const t = remaining / max;
   const base = clamp(Number.isFinite(scale) ? scale : 1, 0.4, 2);
-  return { size: (0.12 + 0.28 * t) * base, opacity: 0.18 + 0.72 * t };
+  return { size: (0.12 + 0.28 * t) * base, opacity: 0.9 * t };
 }
 
 interface RidgeSpec {
