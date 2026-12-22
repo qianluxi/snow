@@ -61,7 +61,7 @@ npm run bench -- --quality=low|med|high     # 帧时间 / renderer.info 采样�
 
 - 颜色统一收进 `src/style.ts` 的 **sRGB hex** token（注释标注）；原树/岩石 `setHSL` 已迁移为 sRGB 端点色渐变。**P1 已按三档截图 + 改造前同机位临时基线校准**：雪面 token 由 `#f6fbff/#cfe6f8` 调为 `#eef6fc/#b9d5e9`，树冠/岩石端点压深；同时压低 med/high 的 hemi/环境光占比、按截图补偿 `LOW_LIGHT_TOKENS`，使雪面高光不再贴顶（z≈20 雪面底部均值：改造前 `[244,254,255]` → med `[231,238,241]` / high `[231,239,241]` / low `[225,235,242]`）。`low` 跳过 PMREM 时的 hemi/sun/雾值独立为 `LOW_LIGHT_TOKENS`。
 - **N1 统一方案**：天空为渐变穹顶 mesh（`sky-dome`），与雾共用 `STYLE.skyHorizon`/`fogColor` token，地平线以下 `skyNadir` 与雾同色；三档统一 `THREE.NeutralToneMapping` + sRGB 输出——med/low 直出由 `WebGLRenderer` 做 tone mapping，high 由 `OutputPass` 做同一 tone mapping，因此雾与天空走同一色调映射链路。P1 截图实测 med↔high 同机位全图平均像素差 `0.2–0.6/255`；地形延伸到 `z=1400`、雾 `60–340`，z≈830 终点地平线接缝已由硬边变为柔和雾化过渡；z≈140 近树影机位可见树/石投影；low 与 med 全图平均像素差约 `2.0–3.1/255`（low 无 PMREM，z≈830 雪面底部仍比 med 略暗约 10–13/255，不劣于改造前）。
-- 画面改进（`docs/graphics-improvement-plan.md` P0–P2）：雪面三频起伏 + 迎光/背光项、程序化法线/粗糙度贴图；相机相对 3 层远山脊 + 地平线暖光带 + 地形 ±90 m 侧向裙边；双板刻滑轨迹（256 段实例池，10 s 淡出）；转弯喷雪 + 落地雪爆（192 粒池）；树雪顶/岩石雪帽/分段变色旗门/跳台入口旗杆与亮面；骑手部件化姿态（压刃滚转、上身反倾、躯干前倾、植杖、落地压缩）与相机侧倾/落地回弹；时段天气预设（`?weather=`）；渲染副本插值；HUD 圆角/渐变数字/内联 SVG 触屏图标与精简提示。
+- 画面改进（`docs/graphics-improvement-plan.md` P0–P2）：雪面三频起伏 + 低频压雪带顶点色（方向性光照交给方向光/法线/阴影）、程序化法线/粗糙度贴图（线性 + mipmap + 各向异性，周期噪声无接缝）；相机相对 3 层远山脊（次级山峰、噪声裸岩、局部悬崖、近密远疏）+ 地平线暖光带 + 地形 ±90 m 侧向裙边；双板刻滑轨迹（实例池容量按 `MAX_SPEED`/间距/寿命/双板数推导为 1216，10 s 淡出，沿运动向量插值）；转弯喷雪 + 落地雪爆（256 粒池）；树雪顶/岩石雪帽/分段变色旗门/跳台入口旗杆与程序化雪面曲面；骑手部件化姿态（压刃滚转、上身反倾、躯干前倾、植杖、落地压缩）与相机侧倾/落地回弹；时段天气预设（`?weather=`）；渲染副本插值；HUD 圆角/渐变数字/内联 SVG 触屏图标与精简提示。
 - `window.__snowCapture(options?)` 契约（仅 `?capture=1` 挂载）：参数 `{ z?, x?, heading?, edge=0, weight=0, grounded=true, speed=0, width?, height? }`（缺省取当前 state / 视口）；同步渲染后在同一任务内 `gl.readPixels`（不依赖 `preserveDrawingBuffer`），PNG 垂直翻转、固定 DPR=1，返回 `{ width, height, png, quality, pose }`（`width/height` 为实际像素尺寸）。捕获时 `snapCamera()`、角色倾斜/下蹲/俯仰阻尼、相机侧倾/落地回弹、FOV、阴影 target 与 `needsUpdate` 一并 snap，并跳过轨迹/喷雪发射；`grounded=false` 按离地高度抬起并驱动 blob 缩放淡出。`edge/weight/grounded/speed` 已参数化（不写死默认）。
 - `npm run capture -- --quality=...` 必须显式传 `--quality`（缺参/非法值退出 1）；覆盖沿程机位 `z≈20`（出发/地平线）、`z≈140`（近树石投影）、`z≈350`（换刃/重心姿态 + 跳台）、`z≈760`（腾空）、`z≈830`（终点地平线/雾接缝），输出 `baselines/<quality>/*.png` 与 `capture.json`。不使用 `Page.captureScreenshot`；HUD/布局人工检查时才用浏览器截图。
 - `npm run bench -- --quality=...` 必须显式传 `--quality`；记录 rAF p50/p95/p99、同步 render + `gl.finish()` 的 `finishMs`、`EXT_disjoint_timer_query_webgl2` GPU 计时（可用时）与 `renderer.info`，输出 `baselines/<quality>/bench.json`。度量差异：swiftshader 下 `gl.finish()` 计入 GPU 完成时间；真机 `gl.finish()` 仅结束提交/同步，不等价 GPU 帧耗时，优先 timer query，降级看 rAF p95 + `renderer.info`；详见 `docs/perf-checklist.md`。
@@ -115,7 +115,7 @@ npm run bench -- --quality=low|med|high     # 帧时间 / renderer.info 采样�
 |---|---|---|
 | 真实 DEM 山体与雪道 | 解析高度场 + 种子布置 | 不做真实 DEM/OSM/地名，低多边形观感与原版写实画面差距较大 |
 | 换刃刻滑 | `edge/weight` 平滑输入 + 转向-速度衰减 + 侧滑指数抓地 | 参数为调参起点，不声称与原版数值一致 |
-| 重心与刹车 | 前压影响转向权重与抓地，`C`/触屏刹车增大摩擦耗散 | 无精细身体姿态动画 |
+| 重心与刹车 | 前压影响转向权重与抓地，`C`/触屏刹车增大摩擦耗散 | 已实现多关节姿态动画（压刃滚转、躯干前倾、植杖、落地缓冲），但人物主体仍是几何拼装轮廓，无蒙皮/物理驱动动画 |
 | 起跳 / 跳台 | Ollie 法线冲量 + 跳台速度加成 + 落地夹角扣速 + 滞空评分；跳台为圆形触发区 + 高度窗口 | 原版 `空格` 可按住蓄力、有跳台路线与台口判定；本片段为单次 Ollie、无抓板/翻转技巧、**无实体坡面碰撞**（后续升级项） |
 | 跳台评分 / 赛事 | 近似 `jumpScore`（滞空 + 跳台加成 + 速度系数） | 原版跳台路线按动作难度 45 / 滞空 30 / 落地 25 计分、总评取全线平均、绕过台口计零分；本片段未实现该口径 |
 | 速度感 | 下坡切向重力、二次阻力、速度上限、FOV 随速变化、雪粒 | 无动态模糊/景深等后处理 |
@@ -128,30 +128,31 @@ npm run bench -- --quality=low|med|high     # 帧时间 / renderer.info 采样�
 | 联机 / 排行榜 | 未实现（路线图外） | 公开镜像与 B 站视频标题显示原版/相关版本有好友邀请/加入与换装；本片段无多人同步、幽灵、服务器成绩 |
 | Ragdoll / 摔倒失败 | 未实现；首期只有到达终点结束，碰撞仅擦撞减速 | 官方 v1.6.58 静态文案未找到失败/摔倒说明；公开镜像（版本对齐未证实）有 `Realistic riding` 与 `Ragdoll falls` 选项。若确认失败规则，再单列 `crashed` 状态、阈值、HUD 与测试扩展 |
 | 换装 / 换板 | 未实现 | 官方/镜像确认原版有双板/单板、男女角色、头盔/雪服/雪裤/雪板皮肤与换装；本片段无外观自定义与装备系统 |
-| 天气 / 昼夜 | 未实现 | 官方 v1.6.58 有 `T` 换时间、`X` 换天气、时段/环境；镜像有天气/极光；本片段固定晴天雪景与雾 |
+| 天气 / 昼夜 | 已实现四种时段/天气预设（`?weather=day\|dusk\|dawn\|snow`，1.5 s 内插值天空/雾/灯光/雪粒与雪面色调，太阳高度联动方向光与山体明暗面） | 官方 v1.6.58 有 `T` 换时间、`X` 换天气；本片段只提供 URL 参数切换，无游戏内切换键，无极光/云层变化 |
 | 步行（W walk / Shift run / F 上下板） | 未实现 | 公开镜像确认 on-foot 步行/奔跑与 `F switch board / on foot`；本片段仅骑行滑行 |
 | 多赛道 / 多山 / 每日山 / 缆车 / 小地图 | 未实现（stretch） | 官方 v1.6.58 有 `#seed-编号` 分享同山、今日之山（北京时间零点）、换山 `R`、雪场地图 `B`、缆车 `E`、路段 `N`；本片段只有单条 `hemu-main` 解析赛道与 HUD |
 | 分享与每日种子 | 未实现（stretch） | 官方 v1.6.58 有 `#seed-编号` 分享同山与「今日之山」每日种子（北京时间零点）；本片段为 `?seed=<n>` 单山，可后续补齐 |
 | WebAudio 合成音效与静音 | 未实现（stretch） | 持久化预留全局 `muted` 设置（独立设置键）；原版有 `M` 静音与音效/音乐设置 |
 | `V` 视角切换 | 未实现（stretch） | 官方支持 `V` 切换、右键/IJKL/双指环顾；当前固定第三人称跟随 |
-| 渲染状态插值 | 未实现 | 可在后续增加一步插值；性能按人工清单评估 |
+| 渲染状态插值 | 已实现：`FixedLoop.frame` 的 `alpha` 在渲染副本上插值 `x/y/z/heading/edge/weight`（不动物理状态） | 性能按人工清单评估 |
 
 ## 测试覆盖
 
-`npm test` 使用 Node 原生 TypeScript 类型擦除与 `node:test`，当前共 66 项，覆盖：
+`npm test` 使用 Node 原生 TypeScript 类型擦除与 `node:test`，当前共 115 项，覆盖：
 
 - `tests/heightfield.test.ts`：出发平台平坦、主降坡单调、走廊平均坡度 15°–32°、走廊内无逆坡、侧坡 ≤4 m、细节 ≤0.4 m、法线单位化、剖面采样一致。
 - `tests/ski.test.ts`：平坡不异常下滑、下坡加速、刹车减速、收身 `tuck` 在解析斜坡直滑 5 s 后末速度/位移更大且速度 ≤`MAX_SPEED`、机械能不增（并校验不按加速时与改动前基线逐值一致）、刹车优先于收身（`tuck+brake` 与单纯 `brake` 逐值一致）、ollie 腾空后 `tuck` 与不 `tuck` 轨迹逐值一致、`e=±1` 曲率符号与速度相关转向、空中不转向且禁止二段跳、ollie 起跳与落地、跳台与 ollie 互斥、越界重置内缩 ≥2 m 并清零速度、结束条件仅认 `z ≥ finishZ`、低速 3 秒卡死与解除、固定种子随机输入 60 s（无 NaN、速度 ≤45 m/s、机械能不增）、ollie 冲量能量有界、固定种子 120 s 固定步长循环仿真（单帧步数上限、位置越界重置、实体数量不增长）。
-- `tests/mountain.test.ts`：同种子高度场/布置一致、不同种子布置不同、树石碰撞阻挡减速、PRNG 确定性。
+- `tests/mountain.test.ts`：同种子高度场/布置一致、不同种子布置不同、树石碰撞阻挡减速、PRNG 确定性、森林四分区密度（总数 300–400、近侧最密、远景填补山脚）。
 - `tests/collision.test.ts`：共享树干/树冠/岩石竖直范围与玩家胶囊偏移；竖直范围外不碰；岩石与树木贴地推出减速、腾空飞越不拦截、落地后仍被阻挡；跳台高度窗口外不触发、正常触发一次并落回地表。
 - `tests/input.test.ts`：键盘 `edge/weight/brake/jump/tuck` 语义、失焦清键；左右 `Shift` 映射 `tuck`、松开/失焦清空且 `S`/`↓` 仍只影响 `weight`；单摇杆 X→edge、Y→weight、死区与夹取；触屏采样（含 `tuck`）与键盘合并时 `weight` 不丢失、布尔量取或。
 - `tests/touch.test.ts`：用轻量 DOM 桩直接验证 `TouchControls` 多指针 `Set` 行为（加速 + 刹车并行、同键多指）、`pointerup`/`pointercancel`/`lostpointercapture` 释放、`reset()` 与 `dispose()` 后 `readInput().tuck` 归零且 `.active` 清空、销毁后不再响应事件。
 - `tests/persistence.test.ts`：v2 键格式（seed/track/tuningVersion）、同 scope 读回与跨 seed/track/tune 隔离、v1 旧键只读且不成为当前最佳、`muted` 全局独立、损坏/错误版本/不可用存储降级。
 - `tests/quality.test.ts`：显式 `?quality` 最高优先级与非法值回落；mock renderer 字符串（SwiftShader/llvmpipe/software/缺失/硬件）→ 软件降档或非软件；粗指针/视口短边阈值（<720 与 =720）/`matchMedia` 缺失或抛错；`?touch=1` 不改档；三档 profile 预算（med DPR 上限 2 且无后处理、low 跳过 PMREM、阴影 90 m/2048、high 后处理、雪粒数量/尺寸逐档递增）；`style.ts` 全 sRGB hex 与 low 灯光/雾 token 齐备；`?dpr=` 解析与自适应分辨率纯函数（降档/回升阈值与上下限）。
-- `tests/renderer.test.ts`：`leanTarget` 符号/数值约定；`poseTargets` 直立/压刃/重心/腾空姿态参数；`polePlantDue` 过零滞回窗口与周期；`terrainColorFactors` 多频雪包/迎光项范围与方向差异；程序化雪面高度场确定性及法线/粗糙度字节范围；雪痕宽度/喷雪发射率与落地爆发/相机滚转与下沉/落地压缩纯函数；四组天气预设 token 合法性与 `resolveWeatherTokens` 低/中档解析。
+- `tests/renderer.test.ts`：`leanTarget` 符号/数值约定；`poseTargets` 直立/压刃/重心/腾空姿态参数；`polePlantDue` 过零滞回窗口与周期；雪板板身侧切分段与板头/固定器锚点；`terrainColorFactors` 多频雪包范围与「不再烘焙固定太阳方向」；程序化雪面高度场确定性、周期连续性及法线/粗糙度字节范围；雪面贴图过滤（线性 + mipmap + 各向异性）与顶点色压雪带限；山体次级山峰/裸岩噪声/局部悬崖/分层几何与天气明暗面；滑痕沿运动向量插值与实例池容量推导；喷雪 Shader `smoothstep` 边界静态校验、粒子透明度衰减、扇形对称与板尾交替；跳台雪面曲面几何；四组天气预设 token 合法性与 `resolveWeatherTokens` 低/中档解析。
+- `tests/visual-acceptance.test.ts`：视觉验收三类——材质（贴图接缝/过滤/顶点色欠采样）、动态（60/30/15/10 FPS 滑痕连续性、喷雪对称、落地雪雾与粒子消失）、画面（山体纵深、森林分区密度、人物/雪板/跳台成形）。
 - `npm run smoke`（`scripts/smoke.mjs`，显式 `?quality=low&test=1`）：加载、短程输入驱动 edge 计量与距离/时间、`R` 重开、方向遥测、自然滑行到终点、v2 存档读回、重载后当前 seed 最佳成绩保持、注入 v1 旧键后的只读/不可比提示与当前最佳保持、触屏控件 DOM/指针样式与摇杆/加速/刹车/跳跃交互、加速按钮多指针（与刹车并行）及 `pointerup`/`pointercancel`/`lostpointercapture`/暂停 `reset()` 后 `.active` 清空、CDP 模拟 360×640 视口下摇杆/三个按钮/HUD 面板无重叠且按钮 ≥44 px、`test=1` 不挂 `__snowCapture`、普通模式 `__snowTest`/`__snowCapture` 均不挂载、控制台零错误；期望版本键由 `src/config.ts` 读取。
 - `npm run smoke:high`（`scripts/smoke-high.mjs`，显式 `?quality=high&test=1`）：加载 + 15 个 rAF 采样断言渲染帧推进 10–20 帧 + 3–5 s 短滑行位移 >8 m（覆盖玩家移动后状态）+ 遥测/`renderer.info` 非空 + 零 error；CI 必跑，不参与主冒烟 120 s 逻辑。
-- `npm run capture` / `npm run bench`：必须显式 `--quality`，基线按档写入 `baselines/<quality>/`；三档 5 机位 PNG 与 `capture.json` 已生成并人工检查（1280×800 swiftshader），性能结论按 `docs/perf-checklist.md` 记录。
+- `npm run capture` / `npm run bench`：必须显式 `--quality`，基线按档写入 `baselines/<quality>/`；仓库内三档基线生成于 2026-12-20（5 机位 PNG + `capture.json`/`bench.json`，1280×800 swiftshader），**早于 12-21 之后的画面改动（含滑行回放机位 `replay-carve`/`replay-carve-mid` 尚未入库）**，需按最新代码重新生成后再做人工检查；性能结论按 `docs/perf-checklist.md` 记录。
 - 非阻断人工/升级项：性能按 `docs/perf-checklist.md` 人工/bench 执行；Playwright 迁移方案见 `docs/e2e-plan.md`，均不纳入首期自动阻断。
 
 说明：60 s 能量不增测试使用换刃/重心/刹车随机输入，不含主动 ollie 或跳台，因为起跳冲量与跳台加成属于有意注入的外部机械能；另设用例验证 ollie 能量增量有界，避免“永动机”。独立加速（`tuck`）只缩减既有二次阻力、不向速度注入增量，并已有独立用例断言 5 s 收身直滑的机械能不增、速度不超上限；`S`/`↓` 加速与慢速撑杖仍未实现。
