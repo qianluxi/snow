@@ -324,3 +324,56 @@
 6. **补充素材与测试边界证据**：确认 `UnrealBloomPass.js`、`GTAOPass.js`、`SSAOPass.js`、`SMAAPass.js`、`FXAAPass.js`、`ShaderPass.js`、`OutputPass.js` 均在 `node_modules/three/examples/jsm/postprocessing/` 内（无需新依赖）；补充 `tests/quality.test.ts:135-157` 对画质档字段的锁定（med/high `shadowRange=90`、low `dprCap=1`、med/high `dprCap=2`、`postprocess` 值、`snowCount/snowSize` 递增）与 `scripts/smoke.mjs:398-417` 的触屏选择器范围；P2-3 复用现有 `postprocess` 开关不改 profile 字段；P2-6 明确 `onResize` 重设 pixelRatio 时需同步 `adaptiveScale`，且不改测试锁定的 `dprCap/shadowRange`。
 7. **修正 P2-2 风格一致性**：第一版写 `flatShading: quality !== "high"` 会让 med/high 表面风格分叉；现改为保留 `flatShading: true`（三档一致），平滑法线仅作为 high 独立实验开关评估。
 8. **保留第一版已通过内容**：参考点可信度声明（未实地观察参考页视觉）、14 条带证据问题清单、P0/P1/P2 结构与每项“文件+改法+参数+预期+验证”、人工验证约定与“不落码”边界均保留；本轮只修订 `docs/graphics-improvement-plan.md`，未触碰源码与资源。
+
+---
+
+## 8. 专家意见2 落实记录（2026-12-22）
+
+> 本节记录 `docs/专家意见2.md` 逐条落实情况。前 15 条已在 E1–E15 提交中完成；本轮补齐“四-1 基准未更新”“四-2 文档数字”“五-1 截图复检发现的渲染伪影”。
+
+| 意见条目 | 落实方式 | 位置 |
+|---|---|---|
+| P0-问题一 DataTexture 过滤 | 法线/粗糙度贴图改线性 + mipmap + 各向异性（上限 8） | `createTerrainNormalTexture` / `createTerrainRoughnessTexture` |
+| P0-问题二 高度场周期连续 | 逐像素随机细节改为按 size 回绕的哈希噪声 `terrainGrainHeight` | `createTerrainHeightField` |
+| P1 压雪纹理混叠 | 顶点色压雪带降到低频（波长 ≈ 11.4 m ≥ 4×顶点间距），高频条纹只留法线贴图；裙边按 1-t 衰减 | `terrainGroomedBand` / `terrainColorFactors` |
+| P1 滑痕断裂/重叠 | `trailSamplesForStep` 沿上一帧→当前帧运动向量按间距插值 | `updateTrail` |
+| P1 滑痕容量 | `trailCapacityFor(MAX_SPEED, 间距, 寿命, 双板数)` 推导为 1216，取代写死的 512 | `TRAIL_CAPACITY` |
+| P1 喷雪 Shader | `smoothstep` 边界改升序 `1.0 - smoothstep(0.08, 0.5, x)` | `SPRAY_FRAGMENT_SHADER` |
+| P1 喷雪消失跳变 | `sprayVisual` 透明度随剩余寿命线性衰减到 0 | `sprayVisual` |
+| P1 天气与雪面方向性光照 | 方案 A：移除顶点色固定迎光/背光项，交给方向光 + 法线 + 阴影 | `terrainColorFactors` |
+| 三-1 山体 | 次级山峰/山脊分叉、噪声裸岩、局部悬崖、近密远疏分层几何、明暗面随天气太阳方向 | `ridgeHeightAt` / `ridgeLayerGeometry` / `ridgePaintParams` |
+| 三-2 森林 | 四分区（雪道边缘 22 / 近侧 96 / 中景 150 / 远景 92）共 360 棵，中景 34 个群落中心 + 近侧 16 个 | `src/world/mountain.ts` |
+| 三-3 跳台 | 程序化雪面曲面（平缓过渡 → 弧形抬升 → 上翘唇口 + 两侧积雪切面与雪脊），只改渲染几何 | `rampSurfaceData` / `addRamps` |
+| 五-3 雪板几何 | 板身侧切分段（板腰收窄、板尾上翘）并与板头相接 | `skiBoardLayout` / `skiTipLayout` |
+| 四-3 视觉验收测试 | 材质 / 动态 / 画面三类验收（命令行可执行） | `tests/visual-acceptance.test.ts` |
+| 四-2 文档同步 | README 测试数、粒子池/轨迹池容量、渲染插值、天气预设、姿态动画现状 | `README.md` |
+
+### 8.1 本轮新增修复（截图复检发现）
+
+重新生成三档基线后逐张检查，发现右侧山体存在**规则锯齿尖刺与竖直条带**，与“裸岩按噪声分布而不是整齐过渡”的目标相反，定位到两个成因并修复：
+
+1. **噪声采样混叠**：裸岩/悬崖噪声的波长（最细一层约 2.5–12 m）小于山体列间距（近景 18.75 m、远景 37.5 m），逐列采样退化为“每列一个随机值”——相邻列裸岩强度平均跳变 0.17、悬崖最大跳变 1.0。
+   - 新增纯函数 `ridgeColumnSpacing()` 与 `ridgeNoiseBandLimit()`，按列间距降频，使噪声最细一层波长至少覆盖 4 列；`ridgeRockNoise` / `ridgeCliffFactor` 增加可选 `columnSpacing` 参数，`ridgeLayerGeometry` 与 `ridgePaintParams`（经 `spec.segments`）传入。
+   - 效果：近景层相邻列平均跳变 0.171 → 0.023（裸岩）、0.344 → 0.069（悬崖），同时保留裸岩疏密变化（幅度 0.26–0.63）与成段悬崖/平缓雪坡。
+2. **同网格内绘制顺序**：山体材质关闭深度测试，索引按“列 → 行”生成时，每列的背面（峰线 → 后坡底）三角形画在该列正面之后、却盖住前一列的正面。
+   - `ridgeLayerGeometry` 改为先输出背面带、再输出前坡各带（三角形总数与顶点不变），尖刺与竖条完全消失。
+
+两条均有回归测试（`tests/renderer.test.ts`：「山体噪声带限」「山体网格绘制顺序」）。
+
+### 8.2 本轮验证记录（实际执行）
+
+- `npm run typecheck` / `npm run build`：通过。
+- `npm test`：119 项全部通过。
+- `npm run smoke`：PASS（seed=20261219，34.2 s 到达终点，pageErrors=0）。本机 swiftshader 下自然滑行到终点约需 150 s 墙钟，超过默认 120 s 上限，用 `SMOKE_TIMEOUT_MS=420000` 放宽；属环境耗时，非功能回归。
+- `npm run smoke:high`：PASS（framesΔ=15/15，Δz=8.2 m，pageErrors=0）。
+- `npm run capture -- --quality=low|med|high`：三档各 7 张（5 机位 + `replay-carve-mid`/`replay-carve`），`capture.json` 已更新为 2026-12-22。
+- `npm run bench -- --quality=low|med|high`：`bench.json` 已更新（swiftshader：low rAF p50≈100 ms / med≈167 ms / high≈651 ms；**软件渲染数值不代表真机帧率**，真机仍按 `docs/perf-checklist.md` 人工采样）。
+- 人工复检：三档起点/近景/刻滑/腾空/终点/回放共 21 张，山体锯齿与竖条消失、雪面无接缝与摩尔纹、回放机位可见连续双板滑痕与刻滑喷雪。
+
+### 8.3 仍未完成 / 后续建议
+
+- 真机 GPU 性能数据仍缺失：本轮 bench 全部为 swiftshader 软件渲染，无法推断真实显卡表现。
+- 山体经带限后裸岩/悬崖过渡更平滑，近景山体的明暗面对比偏淡，可按需调高 `RIDGE_SPECS[].rock` 或 `ridgeFacetContrast`。
+- 滑痕由独立矩形段拼成，转弯处近看仍可见分段台阶；如需完全连续可改为条带网格。
+- 森林 360 棵在中远景仍偏疏，远景低细节树轮廓可继续加量。
+- 复检中发现的既有问题（与本轮改动无关，三档一致）：`z760-air` / `z830-horizon` 机位的天空区域可见数条水平条带，疑为地平线暖光带（8×4 网格）或天穹顶点渐变分段不足所致，建议后续单独处理。
