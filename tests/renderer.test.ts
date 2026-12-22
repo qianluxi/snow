@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import {
   NEAR_TREE_DISTANCE,
+  RIDGE_SPECS,
   SPRAY_FRAGMENT_SHADER,
   TERRAIN_GROOMED_BAND_FREQ,
   TERRAIN_HEIGHT_OCTAVES,
@@ -28,9 +29,14 @@ import {
   poseTargets,
   resolveWeatherTokens,
   ridgeAerialPerspective,
+  ridgeCliffFactor,
+  ridgeFacetLight,
   ridgeHeightAt,
+  ridgeLayerGeometry,
   ridgeMistSpecs,
   ridgeParallaxFactor,
+  ridgeRockNoise,
+  ridgeRowLayout,
   rockSnowCoverage,
   rockVariantIndex,
   sceneryExtraSpecs,
@@ -468,6 +474,148 @@ test("滑痕沿运动向量插值：低帧率/高速下连续不重叠（专家�
     spacing: Number.NaN,
   });
   assert.equal(badSpacing.samples.length, Math.floor(3 / 0.75), "非法 spacing/carry 应回落到默认值");
+});
+
+test("山体次级山峰与分叉：叠加不规则次峰后峰谷更丰富（专家意见2 三-1）", () => {
+  const spec = { minHeight: 60, maxHeight: 108, seed: 0x1a2b3c, peaks: 4 };
+  const sample = (target: typeof spec & { secondary?: number }): number[] => {
+    const out: number[] = [];
+    for (let x = -900; x <= 900; x += 6) out.push(ridgeHeightAt(x, target));
+    return out;
+  };
+  const withSecondary = sample(spec);
+  const without = sample({ ...spec, secondary: 0 });
+  assert.deepEqual(withSecondary, sample(spec), "剖面应完全确定");
+  const delta = withSecondary.map((value, index) => value - without[index]);
+  assert.ok(delta.some((value) => value > 1), "次级山峰应抬高剖面");
+  assert.ok(delta.every((value) => value >= -1e-9), "次级山峰只叠加在主峰包络之上");
+  const localMaxima = (values: number[]): number =>
+    values.filter((value, index) => index > 0 && index < values.length - 1 && value > values[index - 1] && value >= values[index + 1])
+      .length;
+  assert.ok(
+    localMaxima(withSecondary) > localMaxima(without),
+    `次级山峰应增加局部峰顶数量：${localMaxima(withSecondary)} vs ${localMaxima(without)}`,
+  );
+  assert.notDeepEqual(delta, [...delta].reverse(), "次级山峰左右不对称（山脊分叉）");
+  // 次级山峰宽度不小于 3 个列间距：各层按自身分段数采样仍能还原次峰幅度（不欠采样）。
+  for (const spec of RIDGE_SPECS) {
+    const fine: number[] = [];
+    const sampled: number[] = [];
+    const base: number[] = [];
+    for (let x = -900; x <= 900; x += 1) {
+      fine.push(ridgeHeightAt(x, spec) - ridgeHeightAt(x, { ...spec, secondary: 0 }));
+    }
+    const step = 1800 / spec.segments;
+    for (let c = 0; c <= spec.segments; c++) {
+      const x = -900 + c * step;
+      sampled.push(ridgeHeightAt(x, spec) - ridgeHeightAt(x, { ...spec, secondary: 0 }));
+      base.push(ridgeHeightAt(x, spec));
+    }
+    assert.ok(
+      Math.max(...sampled) > Math.max(...fine) * 0.5,
+      `${spec.z} 层按 ${spec.segments} 段采样应保留次峰幅度：${Math.max(...sampled)} vs ${Math.max(...fine)}`,
+    );
+    assert.ok(Math.max(...base) <= spec.maxHeight + 1e-9);
+  }
+});
+
+test("山体裸岩按噪声分布：确定、有界且不再使用按列正弦条纹（专家意见2 三-1）", () => {
+  const seed = 0x1a2b3c;
+  const columns = 97;
+  const values: number[] = [];
+  for (let c = 0; c < columns; c++) values.push(ridgeRockNoise(-900 + c * (1800 / (columns - 1)), seed));
+  for (const value of values) assert.ok(Number.isFinite(value) && value >= 0 && value <= 1);
+  assert.equal(ridgeRockNoise(-900, seed), ridgeRockNoise(-900, seed), "裸岩噪声应完全确定");
+  assert.ok(Math.max(...values) - Math.min(...values) > 0.3, "裸岩分布应有明显疏密变化");
+  let different = 0;
+  for (let c = 0; c < columns; c++) {
+    const stripe = 0.5 + 0.5 * Math.sin(c * 0.83 + (seed % 97) * 0.17);
+    if (Math.abs(values[c] - stripe) > 0.02) different += 1;
+  }
+  assert.ok(different > columns / 2, `裸岩分布不应再是按列正弦条纹，不同列数 ${different}/${columns}`);
+  assert.notEqual(ridgeRockNoise(-100, 1), ridgeRockNoise(-100, 2), "不同种子应产生不同分布");
+  assert.equal(ridgeRockNoise(Number.NaN, Number.NaN), ridgeRockNoise(0, 0), "非有限输入安全回落");
+});
+
+test("山体明暗面：受光比例随峰线坡度与天气太阳方向变化（专家意见2 三-1）", () => {
+  // 太阳在 -x 侧：向 +x 抬升的坡面受光，向 -x 抬升的坡面背光。
+  assert.ok(ridgeFacetLight(0.6, 1) > 0.5, "朝太阳一侧应更亮");
+  assert.ok(ridgeFacetLight(-0.6, 1) < 0.5, "背太阳一侧应更暗");
+  assert.equal(ridgeFacetLight(0, 1), 0.5, "平缓峰线无明暗差");
+  // 天气改变太阳高度 → 明暗面比例随之变化（与地形方向光一致）。
+  assert.notEqual(ridgeFacetLight(0.6, 1), ridgeFacetLight(0.6, 0.45));
+  assert.ok(ridgeFacetLight(0.6, 0.45) > ridgeFacetLight(0.6, 1), "太阳更低斜时受光面更集中");
+  assert.equal(ridgeFacetLight(Number.NaN, Number.NaN), 0.5, "非有限输入安全回落");
+  assert.ok(ridgeFacetLight(100, 1) <= 1 && ridgeFacetLight(-100, 1) >= 0, "坡度夹取");
+});
+
+test("山体局部悬崖：只在部分区段出现岩壁（专家意见2 三-1）", () => {
+  const seed = 0x1a2b3c;
+  let cliffs = 0;
+  let smooth = 0;
+  for (let c = 0; c <= 96; c++) {
+    const factor = ridgeCliffFactor(-900 + c * (1800 / 96), seed);
+    assert.ok(Number.isFinite(factor) && factor >= 0 && factor <= 1);
+    if (factor > 0.6) cliffs += 1;
+    if (factor < 0.2) smooth += 1;
+  }
+  assert.ok(cliffs >= 5, `应存在成段悬崖，实际 ${cliffs} 列`);
+  assert.ok(smooth >= 5, `应保留平缓雪坡区段，实际 ${smooth} 列`);
+  assert.equal(ridgeCliffFactor(0, seed), ridgeCliffFactor(0, seed), "悬崖分布应完全确定");
+  assert.equal(ridgeCliffFactor(Number.NaN, Number.NaN), ridgeCliffFactor(0, 0), "非有限输入安全回落");
+});
+
+test("山体分层几何：近景最密并含悬崖带，峰线与剖面一致（专家意见2 三-1）", () => {
+  const [near, mid, far] = RIDGE_SPECS;
+  assert.ok(near.segments > mid.segments && mid.segments > far.segments, "近中远横向分段数应递减");
+  const geometries = RIDGE_SPECS.map((spec) => ridgeLayerGeometry(spec));
+  assert.equal(geometries[0].columns, near.segments + 1);
+  assert.ok(
+    geometries[0].rows > geometries[1].rows && geometries[1].rows > geometries[2].rows,
+    "近景行数最多、远景最简",
+  );
+  assert.equal(geometries[2].rows, 4, "远景保持四行简化网格");
+
+  RIDGE_SPECS.forEach((spec, layerIndex) => {
+    const geometry = geometries[layerIndex];
+    const layout = ridgeRowLayout(spec.detail);
+    assert.equal(geometry.rows, layout.length);
+    assert.equal(layout[0].role, "base");
+    assert.equal(layout[layout.length - 1].role, "back");
+    assert.equal(layout[layout.length - 2].role, "crest");
+    assert.equal(geometry.positions.length, geometry.columns * geometry.rows * 3);
+    assert.equal(geometry.indices.length, (geometry.columns - 1) * (geometry.rows - 1) * 6);
+    for (const value of geometry.positions) assert.ok(Number.isFinite(value));
+    const crestRow = layout.findIndex((row) => row.role === "crest");
+    for (let c = 0; c < geometry.columns; c++) {
+      const offset = (c * geometry.rows + crestRow) * 3;
+      const x = geometry.positions[offset];
+      assert.ok(Math.abs(geometry.positions[offset + 1] - ridgeHeightAt(x, spec)) < 1e-3, "峰线高度应与剖面函数一致");
+      assert.ok(Math.abs(geometry.positions[offset + 2] - spec.z) < 1e-9, "峰线应位于该层 z");
+    }
+    const backOffset = (geometry.rows - 1) * 3;
+    assert.ok(Math.abs(geometry.positions[backOffset + 2] - (spec.z + spec.depth)) < 1e-6, "后坡底行应位于山体后方");
+  });
+
+  // 近景悬崖带：崖底/崖顶在悬崖区段应形成陡壁（高差远大于进深），平缓区段则保持雪坡。
+  const nearGeometry = geometries[0];
+  const nearLayout = ridgeRowLayout(near.detail);
+  const baseRow = nearLayout.findIndex((row) => row.role === "cliffBase");
+  const topRow = nearLayout.findIndex((row) => row.role === "cliffTop");
+  assert.ok(baseRow >= 0 && topRow > baseRow, "近景应包含悬崖底/崖顶行");
+  let steep = 0;
+  let gentle = 0;
+  for (let c = 0; c < nearGeometry.columns; c++) {
+    const yBase = nearGeometry.positions[(c * nearGeometry.rows + baseRow) * 3 + 1];
+    const yTop = nearGeometry.positions[(c * nearGeometry.rows + topRow) * 3 + 1];
+    const zBase = nearGeometry.positions[(c * nearGeometry.rows + baseRow) * 3 + 2];
+    const zTop = nearGeometry.positions[(c * nearGeometry.rows + topRow) * 3 + 2];
+    const ratio = (yTop - yBase) / Math.max(1e-6, Math.abs(zTop - zBase));
+    if (ratio > 5) steep += 1;
+    else gentle += 1;
+  }
+  assert.ok(steep >= 5, `近景应存在陡峭悬崖带，实际 ${steep} 列`);
+  assert.ok(gentle >= 5, `悬崖应只是局部，实际平缓 ${gentle} 列`);
 });
 
 test("雪面高度场周期连续：细颗粒与风吹雪脊在贴图边界回绕（专家意见2 P0-问题二）", () => {

@@ -65,7 +65,6 @@ const SNOW_OPACITY = 0.72;
 
 const TERRAIN_SKIRT_WIDTH = 90;
 const TERRAIN_SKIRT_COLUMNS = 6;
-const RIDGE_SEGMENTS = 64;
 const RIDGE_HALF_WIDTH = 900;
 const RIDGE_BOTTOM_Y = -160;
 
@@ -179,7 +178,7 @@ export function sprayVisual(life: number, maxLife: number, scale = 1): { size: n
   return { size: (0.12 + 0.28 * t) * base, opacity: 0.9 * t };
 }
 
-interface RidgeSpec {
+export interface RidgeSpec {
   z: number;
   minHeight: number;
   maxHeight: number;
@@ -190,13 +189,58 @@ interface RidgeSpec {
   peaks: number;
   /** 中景前坡裸岩比例（0–1，专家意见 #1/#3：积雪覆盖 + 岩石裸露）。 */
   rock: number;
+  /** 横向分段数（专家意见2 三-1：近景更密、远景更疏，不把远山全部改成高精度网格）。 */
+  segments: number;
+  /** 前坡细节层级：2=近景（含局部悬崖带）、1=中景（单层岩带）、0=远景（简化四行）。 */
+  detail: number;
+  /** 次级山峰/山脊分叉数量（专家意见2 三-1）。 */
+  secondary: number;
 }
 
 // 远层先画、近层后画（depthTest 关闭，renderOrder 升序即前后顺序），避免远山覆盖近山。
-const RIDGE_SPECS: readonly RidgeSpec[] = [
-  { z: 520, minHeight: 60, maxHeight: 108, color: STYLE.ridgeNear, seed: 0x1a2b3c, renderOrder: -930, depth: 70, peaks: 4, rock: 0.18 },
-  { z: 600, minHeight: 85, maxHeight: 150, color: STYLE.ridgeMid, seed: 0x2b3c4d, renderOrder: -940, depth: 90, peaks: 4, rock: 0.55 },
-  { z: 700, minHeight: 110, maxHeight: 195, color: STYLE.ridgeFar, seed: 0x3c4d5e, renderOrder: -950, depth: 110, peaks: 5, rock: 0.26 },
+export const RIDGE_SPECS: readonly RidgeSpec[] = [
+  {
+    z: 520,
+    minHeight: 60,
+    maxHeight: 108,
+    color: STYLE.ridgeNear,
+    seed: 0x1a2b3c,
+    renderOrder: -930,
+    depth: 70,
+    peaks: 4,
+    rock: 0.18,
+    segments: 96,
+    detail: 2,
+    secondary: 4,
+  },
+  {
+    z: 600,
+    minHeight: 85,
+    maxHeight: 150,
+    color: STYLE.ridgeMid,
+    seed: 0x2b3c4d,
+    renderOrder: -940,
+    depth: 90,
+    peaks: 4,
+    rock: 0.55,
+    segments: 72,
+    detail: 1,
+    secondary: 3,
+  },
+  {
+    z: 700,
+    minHeight: 110,
+    maxHeight: 195,
+    color: STYLE.ridgeFar,
+    seed: 0x3c4d5e,
+    renderOrder: -950,
+    depth: 110,
+    peaks: 5,
+    rock: 0.26,
+    segments: 48,
+    detail: 0,
+    secondary: 3,
+  },
 ];
 
 export interface RidgeAerialPerspective {
@@ -242,12 +286,18 @@ export interface RidgeProfileSpec {
   maxHeight: number;
   seed: number;
   peaks?: number;
+  /** 次级山峰/山脊分叉数量（专家意见2 三-1）；省略时按主峰数推导。 */
+  secondary?: number;
+  /** 该层横向分段数（用于保证次峰宽度不小于 3 个列间距，避免欠采样）；省略按 64。 */
+  segments?: number;
 }
 
 /**
  * 纯函数：确定性的多峰山脊剖面高度（m）。
  * 每层生成 peaks 个独立峰顶（位置/高度/宽度由 seed 决定），峰间自然落到山谷基座，
  * 保证有明显峰顶、山脊与山谷，而不是单一正弦平面。
+ * 专家意见2 三-1：再叠加 secondary 个更窄、左右不对称（skew）的次级山峰，
+ * 在主峰包络上形成不规则次峰与山脊分叉；所有随机量按峰序号固定消耗，结果与 x 无关地确定。
  */
 export function ridgeHeightAt(x: number, spec: RidgeProfileSpec, halfWidth = RIDGE_HALF_WIDTH): number {
   const peaks = Math.max(1, Math.floor(spec.peaks ?? 4));
@@ -265,7 +315,160 @@ export function ridgeHeightAt(x: number, spec: RidgeProfileSpec, halfWidth = RID
       height = Math.max(height, peakHeight * profile + spec.minHeight * 0.35 * (1 - profile));
     }
   }
+  const secondary = Math.max(0, Math.floor(spec.secondary ?? Math.max(2, Math.round(peaks * 0.75))));
+  const secondaryRng = mulberry32((spec.seed ^ 0x5eed1e) >>> 0);
+  // 次峰宽度下限 = 3 个列间距，保证远景（分段更疏）也不会把次峰采样成锯齿。
+  const minSecondaryWidth = (span / Math.max(2, Math.floor(spec.segments ?? 64))) * 3;
+  for (let i = 0; i < secondary; i++) {
+    const center = -halfWidth + ((i + 0.5 + (secondaryRng() - 0.5) * 0.9) / secondary) * span;
+    const bump = (spec.maxHeight - spec.minHeight) * (0.3 + 0.25 * secondaryRng());
+    const width = Math.max(minSecondaryWidth, (span / secondary) * (0.12 + 0.1 * secondaryRng()));
+    const skew = 0.55 + 0.9 * secondaryRng();
+    const signed = (x - center) / width;
+    const d = Math.abs(signed) * (signed < 0 ? skew : 1);
+    if (d < 1) height += bump * Math.pow(1 - d, 1.35);
+  }
   return Math.min(spec.maxHeight, Math.max(spec.minHeight * 0.45, height));
+}
+
+/** 纯函数：山体正面裸岩分布噪声（0–1，专家意见2 三-1：裸岩按噪声分布而非整齐过渡）。 */
+export function ridgeRockNoise(x: number, seed: number): number {
+  const safeX = Number.isFinite(x) ? x : 0;
+  const safeSeed = Number.isFinite(seed) ? Math.trunc(seed) : 0;
+  return snowSurfaceFbm(safeX * 2.2 + (safeSeed % 997) * 1.37, (safeSeed % 89) * 2.1, 3);
+}
+
+/**
+ * 纯函数：山体受光面比例（0–1，专家意见2 三-1：近景山体增加明显明暗面）。
+ * 峰线向 +x 抬升的一侧朝 -x（太阳所在侧）受光；太阳方向取自当前天气高度缩放，
+ * 天气改变太阳高度时山体明暗面随之变化，与地形方向光保持一致。
+ */
+export function ridgeFacetLight(crestSlope: number, sunHeightScale: number): number {
+  const slope = Number.isFinite(crestSlope) ? clamp(crestSlope, -1.5, 1.5) : 0;
+  const sun = sunOffsetForWeather(sunHeightScale);
+  const length = Math.hypot(sun.x, sun.y, sun.z) || 1;
+  return clamp(0.5 + slope * -(sun.x / length) * 0.8, 0, 1);
+}
+
+/** 纯函数：局部悬崖强度（0–1，专家意见2 三-1：只有部分区段出现悬崖/岩壁）。 */
+export function ridgeCliffFactor(x: number, seed: number): number {
+  const safeX = Number.isFinite(x) ? x : 0;
+  const safeSeed = Number.isFinite(seed) ? Math.trunc(seed) : 0;
+  const noise = snowSurfaceFbm(safeX * 0.9 + (safeSeed % 1000) * 3.7, (safeSeed % 97) * 1.3, 2);
+  return clamp((noise - 0.42) * 3.2, 0, 1);
+}
+
+export type RidgeRowRole = "base" | "slope" | "cliffBase" | "cliffTop" | "crest" | "back";
+
+export interface RidgeRowSpec {
+  role: RidgeRowRole;
+  /** 前坡平滑（无悬崖）时的深度比例 0=坡脚 1=峰线。 */
+  smoothDepth: number;
+  /** 前坡平滑（无悬崖）时的高度比例 0=谷底 1=峰线。 */
+  smoothHeight: number;
+  /** 悬崖最陡时的深度比例（仅悬崖行使用）。 */
+  steepDepth?: number;
+  /** 悬崖最陡时的高度比例（仅悬崖行使用）。 */
+  steepHeight?: number;
+}
+
+/**
+ * 纯函数：山体前坡行布局（专家意见2 三-1：近、中、远景采用不同几何复杂度）。
+ * detail 2=近景（坡脚/雪坡/悬崖底/悬崖顶/峰线/后坡底）、1=中景（单层岩带）、0=远景（简化四行）。
+ */
+export function ridgeRowLayout(detail: number): readonly RidgeRowSpec[] {
+  const level = clamp(Math.floor(Number.isFinite(detail) ? detail : 0), 0, 2);
+  if (level === 2) {
+    return [
+      { role: "base", smoothDepth: 0, smoothHeight: 0 },
+      { role: "slope", smoothDepth: 0.28, smoothHeight: 0.22 },
+      { role: "cliffBase", smoothDepth: 0.5, smoothHeight: 0.45, steepDepth: 0.55, steepHeight: 0.5 },
+      { role: "cliffTop", smoothDepth: 0.68, smoothHeight: 0.7, steepDepth: 0.6, steepHeight: 0.88 },
+      { role: "crest", smoothDepth: 1, smoothHeight: 1 },
+      { role: "back", smoothDepth: 1, smoothHeight: 0 },
+    ];
+  }
+  if (level === 1) {
+    return [
+      { role: "base", smoothDepth: 0, smoothHeight: 0 },
+      { role: "slope", smoothDepth: 0.4, smoothHeight: 0.3 },
+      { role: "cliffTop", smoothDepth: 0.68, smoothHeight: 0.42, steepDepth: 0.62, steepHeight: 0.74 },
+      { role: "crest", smoothDepth: 1, smoothHeight: 1 },
+      { role: "back", smoothDepth: 1, smoothHeight: 0 },
+    ];
+  }
+  return [
+    { role: "base", smoothDepth: 0, smoothHeight: 0 },
+    { role: "slope", smoothDepth: 0.68, smoothHeight: 0.42 },
+    { role: "crest", smoothDepth: 1, smoothHeight: 1 },
+    { role: "back", smoothDepth: 1, smoothHeight: 0 },
+  ];
+}
+
+export interface RidgeLayerGeometry {
+  columns: number;
+  rows: number;
+  positions: Float32Array;
+  indices: Uint16Array;
+}
+
+/**
+ * 纯函数：单层山体网格（专家意见2 三-1）。
+ * 列数按 spec.segments（近密远疏），前坡行按 spec.detail 展开，
+ * 悬崖行在 ridgeCliffFactor 高的区段收窄深度差、拉大高度差，形成局部岩壁。
+ */
+export function ridgeLayerGeometry(spec: RidgeSpec): RidgeLayerGeometry {
+  const columns = Math.max(2, Math.floor(spec.segments) + 1);
+  const layout = ridgeRowLayout(spec.detail);
+  const rows = layout.length;
+  const positions = new Float32Array(columns * rows * 3);
+  const indices = new Uint16Array((columns - 1) * (rows - 1) * 6);
+  const valley = spec.minHeight * 0.52;
+  const frontZ = spec.z - spec.depth * 0.5;
+  const backZ = spec.z + spec.depth;
+  for (let c = 0; c < columns; c++) {
+    const x = -RIDGE_HALF_WIDTH + (2 * RIDGE_HALF_WIDTH * c) / (columns - 1);
+    const crest = ridgeHeightAt(x, spec);
+    const cliff = ridgeCliffFactor(x, spec.seed);
+    for (let r = 0; r < rows; r++) {
+      const row = layout[r];
+      const offset = (c * rows + r) * 3;
+      let y = RIDGE_BOTTOM_Y;
+      let z = frontZ;
+      if (row.role === "back") {
+        z = backZ;
+      } else if (row.role === "crest") {
+        y = crest;
+        z = spec.z;
+      } else if (row.role !== "base") {
+        const steepDepth = row.steepDepth ?? row.smoothDepth;
+        const steepHeight = row.steepHeight ?? row.smoothHeight;
+        const depth = lerp(row.smoothDepth, steepDepth, cliff);
+        const heightT = lerp(row.smoothHeight, steepHeight, cliff);
+        y = valley - 4 + (crest - valley) * heightT;
+        z = frontZ + (spec.z - frontZ) * depth;
+      }
+      positions[offset] = x;
+      positions[offset + 1] = y;
+      positions[offset + 2] = z;
+    }
+  }
+  let i = 0;
+  for (let c = 0; c < columns - 1; c++) {
+    for (let r = 0; r < rows - 1; r++) {
+      const a = c * rows + r;
+      const b = a + 1;
+      const d = (c + 1) * rows + r;
+      const e = d + 1;
+      indices[i++] = a;
+      indices[i++] = b;
+      indices[i++] = d;
+      indices[i++] = b;
+      indices[i++] = e;
+      indices[i++] = d;
+    }
+  }
+  return { columns, rows, positions, indices };
 }
 
 export interface TreeTierSpec {
@@ -1976,57 +2179,17 @@ export class Renderer {
   }
 
   /**
-   * 立体远景山体（专家意见 #1）：每层含前坡底、裸岩坡面、山脊峰线、后坡底四行顶点，
-   * 形成有纵深与明显坡面的 3D 山体；中景前坡按 spec.rock 混入裸岩色，峰顶混入雪线亮色，
-   * 底部融入雾色形成空气透视。颜色由 paintRidgeLayer 按当前天气重算。
+   * 立体远景山体（专家意见 #1 + 专家意见2 三-1）：几何由纯函数 ridgeLayerGeometry 生成——
+   * 近/中/远景采用不同分段数与前坡行数；近景含局部悬崖带，中景为单层岩带，远景保持四行简化；
+   * 裸岩按噪声分布，受光/背光面按当前天气太阳方向计算。颜色由 paintRidgeLayer 按天气重算。
    */
   private buildRidgeLayer(spec: RidgeSpec): THREE.Mesh {
-    const columns = RIDGE_SEGMENTS + 1;
-    const rows = 4;
-    const positions = new Float32Array(columns * rows * 3);
-    const colors = new Float32Array(columns * rows * 3);
-    const indices = new Uint16Array((columns - 1) * (rows - 1) * 6);
-    const valley = spec.minHeight * 0.52;
-    const frontZ = spec.z - spec.depth * 0.5;
-    const midZ = frontZ + (spec.z - frontZ) * 0.68;
-    const backZ = spec.z + spec.depth;
-    for (let c = 0; c < columns; c++) {
-      const x = -RIDGE_HALF_WIDTH + (2 * RIDGE_HALF_WIDTH * c) / RIDGE_SEGMENTS;
-      const crest = ridgeHeightAt(x, spec);
-      const midY = valley - 4 + (crest - valley) * 0.42;
-      const f = c * rows * 3;
-      positions[f] = x;
-      positions[f + 1] = RIDGE_BOTTOM_Y;
-      positions[f + 2] = frontZ;
-      positions[f + 3] = x;
-      positions[f + 4] = midY;
-      positions[f + 5] = midZ;
-      positions[f + 6] = x;
-      positions[f + 7] = crest;
-      positions[f + 8] = spec.z;
-      positions[f + 9] = x;
-      positions[f + 10] = RIDGE_BOTTOM_Y;
-      positions[f + 11] = backZ;
-    }
-    let i = 0;
-    for (let c = 0; c < columns - 1; c++) {
-      for (let r = 0; r < rows - 1; r++) {
-        const a = c * rows + r;
-        const b = a + 1;
-        const d = (c + 1) * rows + r;
-        const e = d + 1;
-        indices[i++] = a;
-        indices[i++] = b;
-        indices[i++] = d;
-        indices[i++] = b;
-        indices[i++] = e;
-        indices[i++] = d;
-      }
-    }
+    const data = ridgeLayerGeometry(spec);
+    const colors = new Float32Array(data.columns * data.rows * 3);
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute("position", new THREE.BufferAttribute(data.positions, 3));
     geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
     const mat = new THREE.MeshBasicMaterial({
       vertexColors: true,
       fog: false,
@@ -2042,12 +2205,17 @@ export class Renderer {
     return mesh;
   }
 
-  /** 按天气 token 重算某层山体顶点色：雾底 + 裸岩坡面 + 受光雪脊 + 背光蓝紫阴影。 */
+  /**
+   * 按天气 token 重算某层山体顶点色：雾底 + 噪声分布的裸岩坡面 + 受光雪脊 + 背光阴影。
+   * 明暗面取自当前天气太阳方向（sunOffsetForWeather），近景对比最强；
+   * 太阳随天气降低高度时，山体受光面方向与地形方向光保持一致。
+   */
   private paintRidgeLayer(mesh: THREE.Mesh, spec: RidgeSpec, tokens: WeatherTokens): void {
-    const columns = RIDGE_SEGMENTS + 1;
-    const rows = 4;
+    const layout = ridgeRowLayout(spec.detail);
+    const rows = layout.length;
     const position = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
     const colorAttr = mesh.geometry.getAttribute("color") as THREE.BufferAttribute;
+    const columns = Math.round(position.count / rows);
     const layerIndex = Math.max(0, RIDGE_SPECS.findIndex((entry) => entry === spec));
     const perspective = ridgeAerialPerspective(layerIndex);
     const fog = new THREE.Color(tokens.fogColor);
@@ -2059,20 +2227,44 @@ export class Renderer {
     const back = fog.clone().lerp(base, 0.3);
     const valley = spec.minHeight * 0.52;
     const range = Math.max(1, spec.maxHeight - valley);
+    const facetContrast = [0.5, 0.34, 0.2][layerIndex] ?? 0.2;
+    const crestRow = Math.max(0, layout.findIndex((row) => row.role === "crest"));
     const color = new THREE.Color();
     for (let c = 0; c < columns; c++) {
-      const crestY = position.getY(c * rows + 2);
-      const snow = clamp((crestY - valley) / range, 0, 1);
-      const stripe = 0.5 + 0.5 * Math.sin(c * 0.83 + (spec.seed % 97) * 0.17);
       const baseIndex = c * rows;
-      color.copy(fog);
-      colorAttr.setXYZ(baseIndex, color.r, color.g, color.b);
-      color.copy(rock).lerp(crest, 0.16 + (1 - spec.rock) * 0.3 + stripe * 0.12);
-      colorAttr.setXYZ(baseIndex + 1, color.r, color.g, color.b);
-      color.copy(base).lerp(crest, 0.16 + snow * perspective.crestContrast);
-      colorAttr.setXYZ(baseIndex + 2, color.r, color.g, color.b);
-      color.copy(back).lerp(shade, 0.25);
-      colorAttr.setXYZ(baseIndex + 3, color.r, color.g, color.b);
+      const x = position.getX(baseIndex);
+      const crestY = position.getY(baseIndex + crestRow);
+      const snow = clamp((crestY - valley) / range, 0, 1);
+      // 裸岩按噪声分布（专家意见2 三-1），不再使用按列的正弦条纹。
+      const rockNoise = ridgeRockNoise(x, spec.seed);
+      const rockMix = clamp(spec.rock * (0.3 + 1.25 * rockNoise), 0, 1);
+      const left = Math.max(0, c - 1);
+      const right = Math.min(columns - 1, c + 1);
+      const dx = position.getX(right * rows) - position.getX(left * rows);
+      const slope = dx > 0 ? (position.getY(right * rows + crestRow) - position.getY(left * rows + crestRow)) / dx : 0;
+      // 峰线向 +x 抬升的一侧朝 -x（太阳所在侧）受光；太阳方向随天气变化。
+      const facet = ridgeFacetLight(slope, tokens.sunHeightScale);
+      const shadow = (1 - facet) * facetContrast;
+      for (let r = 0; r < rows; r++) {
+        const role = layout[r].role;
+        if (role === "base") {
+          color.copy(fog);
+        } else if (role === "back") {
+          color.copy(back).lerp(shade, 0.25);
+        } else if (role === "crest") {
+          color.copy(base).lerp(crest, 0.16 + snow * perspective.crestContrast);
+          color.lerp(shade, shadow * 0.6);
+        } else if (role === "slope") {
+          color.copy(base).lerp(crest, 0.1 + 0.24 * snow);
+          color.lerp(rock, rockMix * 0.7);
+          color.lerp(shade, shadow);
+        } else {
+          // 悬崖底/崖顶：岩壁为主，局部保留积雪。
+          color.copy(rock).lerp(crest, 0.08 + (1 - rockMix) * 0.22);
+          color.lerp(shade, shadow);
+        }
+        colorAttr.setXYZ(baseIndex + r, color.r, color.g, color.b);
+      }
     }
     colorAttr.needsUpdate = true;
   }
