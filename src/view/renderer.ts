@@ -1021,6 +1021,118 @@ export function sceneryExtraSpecs(seed: number): { walls: RockWallSpec[]; mounds
   return { walls, mounds };
 }
 
+/** 跳台雪面曲面参数（专家意见2 三-3）：仅渲染几何，不改跳台触发与跳跃物理。 */
+export const RAMP_WIDTH = 5.4;
+export const RAMP_LENGTH = 9;
+export const RAMP_ROWS = 12;
+export const RAMP_RIM_HEIGHT = 0.16;
+export const RAMP_RIM_WIDTH = 0.5;
+export const RAMP_SKIRT = 0.4;
+/** 唇口高度 = kick × 该系数（kick 2.8–3.6 → 约 1.2–1.5 m）。 */
+export const RAMP_LIP_SCALE = 0.42;
+
+/**
+ * 纯函数：跳台顶面高度（米，相对地面），t∈[0,1] 沿滑行方向（0=起点，1=起跳唇口）。
+ * 专家意见2 三-3：前段平缓雪面过渡、中段弧形抬升、尾段自然上翘；
+ * 0.15u² + 0.85u⁴ 单调递增，起点斜率为 0、唇口斜率最大，非有限输入安全回落。
+ */
+export function rampProfileHeight(t: number, kick = 3): number {
+  const u = clamp(Number.isFinite(t) ? t : 0, 0, 1);
+  const lip = clamp(Number.isFinite(kick) ? kick : 3, 0, 6) * RAMP_LIP_SCALE;
+  return lip * (0.15 * u * u + 0.85 * u * u * u * u);
+}
+
+export interface RampSurfaceSpec {
+  width: number;
+  length: number;
+  kick: number;
+  rows: number;
+  rimHeight: number;
+  rimWidth: number;
+  skirt: number;
+}
+
+export interface RampSurfaceData {
+  positions: Float32Array;
+  colors: Float32Array;
+  uvs: Float32Array;
+  indices: Uint16Array;
+  /** 每行顶面高度（米，相对地面），供校验与测试。 */
+  heights: number[];
+}
+
+/**
+ * 纯函数：程序化跳台雪面网格（专家意见2 三-3）。
+ * 顶面沿滑行方向（+z）按 rampProfileHeight 抬升，两侧为积雪切面（落到地面以下 skirt），
+ * 两侧边缘各有一道略高的雪脊轮廓；UV 沿用地形映射以便复用雪地法线/粗糙度贴图。
+ * 每行 8 个顶点：0–3 顶面（左外/左内/右内/右外），4–7 对应底部。
+ */
+export function rampSurfaceData(
+  origin: { x: number; z: number },
+  groundAt: (x: number, z: number) => number,
+  spec: RampSurfaceSpec,
+): RampSurfaceData {
+  const rows = Math.max(2, Math.floor(spec.rows));
+  const width = Math.max(0.5, spec.width);
+  const length = Math.max(0.5, spec.length);
+  const rimWidth = Math.min(spec.rimWidth, width / 4);
+  const vertexCount = (rows + 1) * 8;
+  const positions = new Float32Array(vertexCount * 3);
+  const colors = new Float32Array(vertexCount * 3);
+  const uvs = new Float32Array(vertexCount * 2);
+  const heights: number[] = [];
+  const topColor = parseHexColor(STYLE.terrainSnowLight) ?? [238, 246, 252];
+  const cutColor = parseHexColor(STYLE.terrainSnowShade) ?? [185, 213, 233];
+  const columns = [-width / 2, -width / 2 + rimWidth, width / 2 - rimWidth, width / 2];
+  for (let i = 0; i <= rows; i++) {
+    const u = i / rows;
+    const z = origin.z - length / 2 + u * length;
+    const profile = rampProfileHeight(u, spec.kick);
+    heights.push(profile);
+    for (let c = 0; c < 4; c++) {
+      const x = origin.x + columns[c];
+      const ground = groundAt(x, z);
+      const isOuter = c === 0 || c === 3;
+      const topIndex = i * 8 + c;
+      positions[topIndex * 3] = x;
+      positions[topIndex * 3 + 1] = ground + profile + (isOuter ? spec.rimHeight : 0);
+      positions[topIndex * 3 + 2] = z;
+      colors[topIndex * 3] = topColor[0] / 255;
+      colors[topIndex * 3 + 1] = topColor[1] / 255;
+      colors[topIndex * 3 + 2] = topColor[2] / 255;
+      uvs[topIndex * 2] = (x - TERRAIN_MIN_X) / (TERRAIN_MAX_X - TERRAIN_MIN_X);
+      uvs[topIndex * 2 + 1] = (z - TERRAIN_MIN_Z) / (TERRAIN_MAX_Z - TERRAIN_MIN_Z);
+      const bottomIndex = i * 8 + 4 + c;
+      positions[bottomIndex * 3] = x;
+      positions[bottomIndex * 3 + 1] = ground - spec.skirt;
+      positions[bottomIndex * 3 + 2] = z;
+      colors[bottomIndex * 3] = cutColor[0] / 255;
+      colors[bottomIndex * 3 + 1] = cutColor[1] / 255;
+      colors[bottomIndex * 3 + 2] = cutColor[2] / 255;
+      uvs[bottomIndex * 2] = (x - TERRAIN_MIN_X) / (TERRAIN_MAX_X - TERRAIN_MIN_X);
+      uvs[bottomIndex * 2 + 1] = (z - TERRAIN_MIN_Z) / (TERRAIN_MAX_Z - TERRAIN_MIN_Z);
+    }
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < rows; i++) {
+    const row = i * 8;
+    const next = (i + 1) * 8;
+    for (let c = 0; c < 3; c++) {
+      indices.push(row + c, next + c, row + c + 1, row + c + 1, next + c, next + c + 1);
+    }
+    // 左侧与右侧积雪切面
+    indices.push(row + 0, row + 4, next + 0, row + 4, next + 4, next + 0);
+    indices.push(row + 3, next + 3, row + 7, row + 7, next + 3, next + 7);
+  }
+  // 起点与唇口端面
+  for (const row of [0, rows * 8]) {
+    for (let c = 0; c < 3; c++) {
+      indices.push(row + c, row + 4 + c, row + c + 1, row + c + 1, row + 4 + c, row + 5 + c);
+    }
+  }
+  return { positions, colors, uvs, indices: new Uint16Array(indices), heights };
+}
+
 /** 纯函数：相机滚转目标（rad），接地 ±0.045、腾空 ±0.02（P0-3）。 */
 export function cameraRollTarget(edge: number, grounded: boolean): number {
   const e = clamp(Number.isFinite(edge) ? edge : 0, -1, 1);
@@ -2863,49 +2975,59 @@ export class Renderer {
     }
   }
 
+  /**
+   * 程序化跳台（专家意见2 三-3）：箱体甲板 + 橙色饰条/护栏改为压雪成型的雪面曲面，
+   * 前段平缓、中段弧形抬升、尾段上翘，两侧为积雪切面与雪脊轮廓，表面沿用雪地材质。
+   * 只改渲染几何：跳台触发半径、kick 与跳跃物理不变；跳台沿滚落线（+z）摆放，唇口朝下坡。
+   */
   private addRamps(world: World): void {
-    const deckGeo = new THREE.BoxGeometry(5.4, 0.35, 9);
-    const deckMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(STYLE.rampDeck),
-      emissive: new THREE.Color("#ff8a2a"),
-      emissiveIntensity: 0.25,
+    const terrainMat = this.terrainMaterials[0];
+    const snowMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
       flatShading: true,
-      roughness: 0.65,
+      roughness: 0.9,
+      metalness: 0,
+      normalMap: terrainMat?.normalMap ?? null,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughnessMap: terrainMat?.roughnessMap ?? null,
+      side: THREE.DoubleSide,
     });
-    const stripeMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.rampStripe), flatShading: true, roughness: 0.65 });
-    const railMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.rampRail), flatShading: true, roughness: 0.8 });
-    const railGeo = new THREE.BoxGeometry(0.24, 0.26, 8.6);
-    const stripeGeo = new THREE.BoxGeometry(5.5, 0.12, 1.0);
+    this.terrainMaterials.push(snowMat);
     const entryPoleGeo = new THREE.BoxGeometry(0.1, 2.2, 0.1);
     const entryFlagGeo = new THREE.BoxGeometry(0.4, 0.28, 0.05);
     const entryMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.markerFlag), flatShading: true, roughness: 0.6 });
     for (const ramp of world.ramps) {
+      const data = rampSurfaceData(
+        { x: ramp.x, z: ramp.z },
+        heightAt,
+        {
+          width: RAMP_WIDTH,
+          length: RAMP_LENGTH,
+          kick: ramp.kick,
+          rows: RAMP_ROWS,
+          rimHeight: RAMP_RIM_HEIGHT,
+          rimWidth: RAMP_RIM_WIDTH,
+          skirt: RAMP_SKIRT,
+        },
+      );
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(data.positions, 3));
+      geo.setAttribute("color", new THREE.BufferAttribute(data.colors, 3));
+      geo.setAttribute("uv", new THREE.BufferAttribute(data.uvs, 2));
+      geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+      geo.computeVertexNormals();
+      const kicker = new THREE.Mesh(geo, snowMat);
+      kicker.name = `ramp-${ramp.id}`;
+      kicker.castShadow = this.profile.shadows;
+      kicker.receiveShadow = this.profile.shadows;
+      this.scene.add(kicker);
+
+      // 入口标记（保留）：跳台起点两侧的旗杆。
       const group = new THREE.Group();
-      // 统一的倾斜父节点：甲板、饰条与护栏共享同一 yaw/pitch，避免饰条悬空。
-      const tilt = new THREE.Group();
-      tilt.rotation.order = "YXZ";
-      tilt.rotation.y = ramp.rot;
-      tilt.rotation.x = -0.24;
-      group.add(tilt);
-      const deck = new THREE.Mesh(deckGeo, deckMat);
-      deck.position.y = 0.55;
-      tilt.add(deck);
-      const stripe = new THREE.Mesh(stripeGeo, stripeMat);
-      stripe.position.set(0, 0.55 + 0.175 + 0.04, -3.4);
-      tilt.add(stripe);
       for (const side of [-1, 1]) {
-        const rail = new THREE.Mesh(railGeo, railMat);
-        rail.position.set(side * 2.62, 0.55 + 0.175 + 0.13, 0);
-        tilt.add(rail);
-      }
-      for (const side of [-1, 1]) {
-        const localX = side * 2.9;
-        const localZ = -4.6;
-        const cos = Math.cos(ramp.rot);
-        const sin = Math.sin(ramp.rot);
-        const wx = ramp.x + localX * cos + localZ * sin;
-        const wz = ramp.z - localX * sin + localZ * cos;
-        const baseY = heightAt(wx, wz) - (ramp.y + 0.2);
+        const localX = side * (RAMP_WIDTH / 2 + 0.2);
+        const localZ = -RAMP_LENGTH / 2 - 0.1;
+        const baseY = heightAt(ramp.x + localX, ramp.z + localZ) - ramp.y;
         const pole = new THREE.Mesh(entryPoleGeo, entryMat);
         pole.position.set(localX, baseY + 1.1, localZ);
         group.add(pole);
@@ -2913,7 +3035,7 @@ export class Renderer {
         flag.position.set(localX - side * 0.24, baseY + 2.05, localZ);
         group.add(flag);
       }
-      group.position.set(ramp.x, ramp.y + 0.2, ramp.z);
+      group.position.set(ramp.x, ramp.y, ramp.z);
       this.applyShadowFlags(group);
       this.scene.add(group);
     }

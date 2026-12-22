@@ -4,6 +4,13 @@ import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import {
   NEAR_TREE_DISTANCE,
+  RAMP_LENGTH,
+  RAMP_LIP_SCALE,
+  RAMP_RIM_HEIGHT,
+  RAMP_RIM_WIDTH,
+  RAMP_ROWS,
+  RAMP_SKIRT,
+  RAMP_WIDTH,
   RIDGE_SPECS,
   SPRAY_FRAGMENT_SHADER,
   TERRAIN_GROOMED_BAND_FREQ,
@@ -27,6 +34,8 @@ import {
   polePlantDue,
   polePlantSide,
   poseTargets,
+  rampProfileHeight,
+  rampSurfaceData,
   resolveWeatherTokens,
   ridgeAerialPerspective,
   ridgeCliffFactor,
@@ -535,6 +544,77 @@ test("山体裸岩按噪声分布：确定、有界且不再使用按列正弦�
   assert.ok(different > columns / 2, `裸岩分布不应再是按列正弦条纹，不同列数 ${different}/${columns}`);
   assert.notEqual(ridgeRockNoise(-100, 1), ridgeRockNoise(-100, 2), "不同种子应产生不同分布");
   assert.equal(ridgeRockNoise(Number.NaN, Number.NaN), ridgeRockNoise(0, 0), "非有限输入安全回落");
+});
+
+test("跳台雪面曲面：前段平缓、中段弧形、尾段上翘且单调（专家意见2 三-3）", () => {
+  assert.equal(rampProfileHeight(0, 3), 0, "起点应贴地");
+  assert.ok(Math.abs(rampProfileHeight(1, 3) - 3 * RAMP_LIP_SCALE) < 1e-12, "唇口高度 = kick × 系数");
+  let previous = -1;
+  for (let i = 0; i <= 100; i++) {
+    const height = rampProfileHeight(i / 100, 3);
+    assert.ok(height >= previous, "高度应单调不减");
+    previous = height;
+  }
+  const slope = (t0: number, t1: number): number =>
+    (rampProfileHeight(t1, 3) - rampProfileHeight(t0, 3)) / ((t1 - t0) * RAMP_LENGTH);
+  const front = slope(0, 0.3);
+  const mid = slope(0.35, 0.7);
+  const tail = slope(0.8, 1);
+  assert.ok(front < 0.06, `前段应平缓，实际斜率 ${front}`);
+  assert.ok(mid > front && tail > mid, `斜率应逐段增大：${front} < ${mid} < ${tail}`);
+  assert.ok(tail > 0.3, `唇口应明显上翘，实际斜率 ${tail}`);
+  assert.ok(rampProfileHeight(1, 3.6) > rampProfileHeight(1, 2.8), "kick 越大唇口越高");
+  assert.equal(rampProfileHeight(Number.NaN, Number.NaN), 0, "非有限输入安全回落");
+  assert.equal(rampProfileHeight(5, 3), rampProfileHeight(1, 3), "t 越界应夹取");
+  assert.equal(rampProfileHeight(-1, 3), 0);
+});
+
+test("跳台几何：雪面顶面 + 两侧积雪切面 + 边缘雪脊轮廓，物理规则不变（专家意见2 三-3）", () => {
+  const data = rampSurfaceData({ x: 0, z: 200 }, () => 0, {
+    width: RAMP_WIDTH,
+    length: RAMP_LENGTH,
+    kick: 3,
+    rows: RAMP_ROWS,
+    rimHeight: RAMP_RIM_HEIGHT,
+    rimWidth: RAMP_RIM_WIDTH,
+    skirt: RAMP_SKIRT,
+  });
+  const vertexCount = (RAMP_ROWS + 1) * 8;
+  assert.equal(data.positions.length, vertexCount * 3);
+  assert.equal(data.colors.length, vertexCount * 3);
+  assert.equal(data.uvs.length, vertexCount * 2);
+  assert.equal(data.heights.length, RAMP_ROWS + 1);
+  for (const value of data.positions) assert.ok(Number.isFinite(value));
+  assert.equal(data.heights[0], 0, "起点贴地");
+  assert.ok(data.heights[RAMP_ROWS] > 1, "唇口应明显高于地面");
+  for (let i = 1; i < data.heights.length; i++) assert.ok(data.heights[i] > data.heights[i - 1], "顶面应逐行抬升");
+
+  const topY = (row: number, col: number): number => data.positions[(row * 8 + col) * 3 + 1];
+  const bottomY = (row: number, col: number): number => data.positions[(row * 8 + 4 + col) * 3 + 1];
+  const xOf = (row: number, col: number): number => data.positions[(row * 8 + col) * 3];
+  const zOf = (row: number, col: number): number => data.positions[(row * 8 + col) * 3 + 2];
+  const float32Tolerance = 1e-5;
+  assert.equal(topY(0, 1), 0);
+  assert.ok(Math.abs(topY(RAMP_ROWS, 1) - data.heights[RAMP_ROWS]) < float32Tolerance);
+  assert.ok(
+    Math.abs(topY(RAMP_ROWS, 0) - (data.heights[RAMP_ROWS] + RAMP_RIM_HEIGHT)) < float32Tolerance,
+    "外侧列应带雪脊轮廓",
+  );
+  assert.ok(Math.abs(bottomY(0, 0) + RAMP_SKIRT) < float32Tolerance, "积雪切面应落到地面以下");
+  assert.ok(Math.abs(bottomY(RAMP_ROWS, 3) + RAMP_SKIRT) < float32Tolerance);
+  assert.ok(Math.abs(xOf(0, 3) - xOf(0, 0) - RAMP_WIDTH) < float32Tolerance, "宽度应与原甲板一致");
+  assert.ok(Math.abs(zOf(RAMP_ROWS, 0) - zOf(0, 0) - RAMP_LENGTH) < float32Tolerance, "长度应与原甲板一致");
+  assert.equal(data.indices.length, RAMP_ROWS * 30 + 36, "顶面/两侧切面/两端面索引数量");
+  for (const index of data.indices) assert.ok(index < vertexCount);
+  assert.ok(data.colors[2] >= data.colors[0], "顶面应为偏冷雪色而非橙色甲板");
+
+  // 只改渲染几何：跳台触发半径与物理参数不变。
+  const world = generateWorld(20261219);
+  assert.equal(world.ramps.length, 4);
+  for (const ramp of world.ramps) {
+    assert.equal(ramp.radius, 4.4, "触发半径不变");
+    assert.ok(ramp.kick >= 2.8 && ramp.kick <= 3.6);
+  }
 });
 
 test("山体明暗面：受光比例随峰线坡度与天气太阳方向变化（专家意见2 三-1）", () => {
