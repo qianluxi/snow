@@ -16,6 +16,8 @@ const POSES = [
 ];
 
 async function main() {
+  // 在写任何基线文件前记录源码提交，保证报告中的 SHA 对应生成本批截图的代码版本。
+  const revision = gitRevision();
   const quality = requireQualityArg(argv, "capture");
   const seed = Number(parseOption(argv, "seed") ?? process.env.CAPTURE_SEED ?? 20261219);
   const width = Number(parseOption(argv, "width") ?? 1280);
@@ -118,7 +120,7 @@ async function main() {
       weather,
       width: Math.round(width),
       height: Math.round(height),
-      ...gitRevision(),
+      ...revision,
       generatedAt: new Date().toISOString(),
       rendererInfo: telemetry?.rendererInfo ?? null,
       captureHook: "__snowCapture",

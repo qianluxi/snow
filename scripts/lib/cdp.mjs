@@ -19,7 +19,8 @@ export function gitRevision() {
   };
   const commit = run(["rev-parse", "HEAD"]);
   const branch = run(["rev-parse", "--abbrev-ref", "HEAD"]);
-  const status = run(["status", "--porcelain"]);
+  // 只检查已跟踪文件的修改（--untracked-files=no）：未跟踪的本地文档/参考目录不影响“是否脏”。
+  const status = run(["status", "--porcelain", "--untracked-files=no"]);
   return {
     gitCommit: commit,
     gitBranch: branch,
