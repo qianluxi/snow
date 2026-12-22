@@ -52,6 +52,7 @@ import {
   terrainSastrugiHeight,
   terrainTextureFilter,
   tileValueNoise,
+  trailSamplesForStep,
   trailVisibilityForEdge,
   trailWidthForEdge,
   treeCorridorDistance,
@@ -309,6 +310,98 @@ test("顶点色压雪带限：波长 ≥ 4×顶点间距，高频条纹交给法
   }
   // 法线贴图仍保留高频压雪条纹（每张贴图 40 个周期），承担近景细节。
   assert.notEqual(terrainGroomedHeight(1, 10, 64), terrainGroomedHeight(2, 10, 64));
+});
+
+test("滑痕沿运动向量插值：低帧率/高速下连续不重叠（专家意见2 P1）", () => {
+  const spacing = 0.75;
+  const first = trailSamplesForStep({ last: null, current: { x: 0, z: 0, heading: 0, edge: 0 }, carry: 0 });
+  assert.deepEqual(first, { samples: [], carry: 0, reset: true }, "无锚点时应重置且不生成滑痕");
+
+  // 一帧跨多个间距（4 m）：采样点必须落在“上一帧 → 当前帧”连线上并按 spacing 均匀分布。
+  const step = trailSamplesForStep({
+    last: { x: 0, z: 0, heading: 0, edge: 0 },
+    current: { x: 0, z: 4, heading: 0.4, edge: 1 },
+    carry: 0,
+    spacing,
+  });
+  assert.equal(step.reset, false);
+  assert.equal(step.samples.length, Math.floor(4 / spacing));
+  step.samples.forEach((sample, index) => {
+    const along = (index + 1) * spacing;
+    assert.ok(Math.abs(sample.z - along) < 1e-9, `采样点应沿连线插值，实际 z=${sample.z}`);
+    assert.equal(sample.x, 0);
+    assert.ok(Math.abs(sample.heading - 0.4 * (along / 4)) < 1e-9, "朝向应随插值位置过渡");
+    assert.ok(Math.abs(sample.edge - along / 4) < 1e-9, "压刃强度应随插值位置过渡");
+  });
+  assert.ok(Math.abs(step.carry - (4 - step.samples.length * spacing)) < 1e-9);
+
+  // 斜向移动：采样点仍落在连线段上。
+  const diagonal = trailSamplesForStep({
+    last: { x: 2, z: -3, heading: 0.2, edge: -0.5 },
+    current: { x: 5, z: 1, heading: 0.2, edge: -0.5 },
+    carry: 0.2,
+    spacing,
+  });
+  for (const sample of diagonal.samples) {
+    const t = (sample.x - 2) / 3;
+    assert.ok(t >= 0 && t <= 1);
+    assert.ok(Math.abs(sample.z - (-3 + 4 * t)) < 1e-9, "斜向采样点应共线");
+  }
+
+  // 10 FPS + 最大速度 44 m/s（每帧 4.4 m）：相邻采样点间距恒为 spacing，无重叠、无空缺。
+  const emitted: { x: number; z: number }[] = [];
+  let anchor = { x: 0, z: 0, heading: 0, edge: 0 };
+  let carry = 0;
+  const frames = 20;
+  const frameDistance = 44 * 0.1;
+  for (let frame = 1; frame <= frames; frame++) {
+    const current = { x: 0.4 * frame, z: frameDistance * frame, heading: 0.02 * frame, edge: 0 };
+    const result = trailSamplesForStep({ last: anchor, current, carry, spacing });
+    assert.equal(result.reset, false);
+    emitted.push(...result.samples);
+    carry = result.carry;
+    anchor = current;
+  }
+  assert.ok(emitted.length > 100, `应生成足量采样点，实际 ${emitted.length}`);
+  for (let i = 1; i < emitted.length; i++) {
+    const gap = Math.hypot(emitted[i].x - emitted[i - 1].x, emitted[i].z - emitted[i - 1].z);
+    assert.ok(Math.abs(gap - spacing) < 1e-6, `相邻采样点间距应为 ${spacing}，实际 ${gap}`);
+  }
+  const tail = Math.hypot(anchor.x - emitted[emitted.length - 1].x, anchor.z - emitted[emitted.length - 1].z);
+  assert.ok(tail < spacing + 1e-6, `最后一个采样点应紧跟当前帧，实际尾部距离 ${tail}`);
+  assert.ok(Math.abs(emitted.length - (frameDistance * frames) / spacing) <= 1);
+
+  // 位移超限（瞬移/重置）：不跨帧连线。
+  const teleport = trailSamplesForStep({
+    last: { x: 0, z: 0, heading: 0, edge: 0 },
+    current: { x: 0, z: 40, heading: 0, edge: 0 },
+    carry: 0.5,
+    spacing,
+  });
+  assert.deepEqual(teleport, { samples: [], carry: 0, reset: true });
+
+  // 原地不动与非有限输入安全。
+  const still = trailSamplesForStep({
+    last: { x: 1, z: 1, heading: 0, edge: 0 },
+    current: { x: 1, z: 1, heading: 0, edge: 0 },
+    carry: 0.3,
+    spacing,
+  });
+  assert.deepEqual(still, { samples: [], carry: 0.3, reset: false });
+  const bad = trailSamplesForStep({
+    last: { x: 0, z: 0, heading: 0, edge: 0 },
+    current: { x: Number.NaN, z: 1, heading: 0, edge: 0 },
+    carry: 0,
+    spacing,
+  });
+  assert.deepEqual(bad, { samples: [], carry: 0, reset: true });
+  const badSpacing = trailSamplesForStep({
+    last: { x: 0, z: 0, heading: 0, edge: 0 },
+    current: { x: 0, z: 3, heading: 0, edge: 0 },
+    carry: Number.NaN,
+    spacing: Number.NaN,
+  });
+  assert.equal(badSpacing.samples.length, Math.floor(3 / 0.75), "非法 spacing/carry 应回落到默认值");
 });
 
 test("雪面高度场周期连续：细颗粒与风吹雪脊在贴图边界回绕（专家意见2 P0-问题二）", () => {

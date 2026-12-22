@@ -75,6 +75,8 @@ const TRAIL_LENGTH = 0.95;
 const TRAIL_LIFETIME = 10;
 const TRAIL_FADE_TIME = 2;
 const TRAIL_OFFSET = 0.3;
+/** 单帧位移超过该阈值视为瞬移/重置，不跨帧连线（米）。 */
+const TRAIL_MAX_STEP = 6;
 
 const SPRAY_CAPACITY = 256;
 const SPRAY_GRAVITY = 6;
@@ -496,6 +498,71 @@ export function trailWidthForEdge(edge: number): number {
 export function trailVisibilityForEdge(edge: number): number {
   const e = Math.abs(clamp(Number.isFinite(edge) ? edge : 0, -1, 1));
   return 0.55 + 0.45 * e;
+}
+
+export interface TrailSample {
+  x: number;
+  z: number;
+  heading: number;
+  edge: number;
+}
+
+export interface TrailStepInput {
+  /** 上一帧位姿；null 表示尚无锚点（首次接地/未接地/瞬移重置后）。 */
+  last: TrailSample | null;
+  current: TrailSample;
+  /** 距上一个采样点已累计的滑行距离（米）。 */
+  carry: number;
+  spacing?: number;
+  maxStep?: number;
+}
+
+export interface TrailStepResult {
+  /** 本帧应生成的滑痕采样点（沿上一帧→当前帧连线按 spacing 插值）。 */
+  samples: TrailSample[];
+  /** 本帧结束后的剩余累计距离（米）。 */
+  carry: number;
+  /** 是否重置（无锚点或位移超限），调用方应把 current 记为新锚点。 */
+  reset: boolean;
+}
+
+/**
+ * 纯函数：滑痕采样点（专家意见2 P1：低帧率/高速时不再重叠或断裂）。
+ * 按 TRAIL_SPACING 沿“上一帧位置 → 当前帧位置”的运动向量插值，逐点给出位姿；
+ * 旧实现把整帧所有采样点都放在当前帧位置，一帧跨多个间距时会重叠并留下空缺。
+ */
+export function trailSamplesForStep(input: TrailStepInput): TrailStepResult {
+  const spacing = Number.isFinite(input.spacing) && (input.spacing as number) > 0 ? (input.spacing as number) : TRAIL_SPACING;
+  const maxStep = Number.isFinite(input.maxStep) && (input.maxStep as number) > 0 ? (input.maxStep as number) : TRAIL_MAX_STEP;
+  const last = input.last;
+  const current = input.current;
+  const carry = Number.isFinite(input.carry) && input.carry > 0 ? input.carry : 0;
+  if (!last || !Number.isFinite(current.x + current.z + current.heading + current.edge)) {
+    return { samples: [], carry: 0, reset: true };
+  }
+  const dx = current.x - last.x;
+  const dz = current.z - last.z;
+  const moved = Math.hypot(dx, dz);
+  if (!Number.isFinite(moved) || moved > maxStep) {
+    return { samples: [], carry: 0, reset: true };
+  }
+  if (moved <= 1e-9) {
+    return { samples: [], carry, reset: false };
+  }
+  const total = carry + moved;
+  const count = Math.floor(total / spacing);
+  const samples: TrailSample[] = [];
+  for (let i = 0; i < count; i++) {
+    const along = spacing - carry + i * spacing;
+    const t = clamp(along / moved, 0, 1);
+    samples.push({
+      x: last.x + dx * t,
+      z: last.z + dz * t,
+      heading: lerp(last.heading, current.heading, t),
+      edge: lerp(last.edge, current.edge, t),
+    });
+  }
+  return { samples, carry: Math.max(0, total - count * spacing), reset: false };
 }
 
 /** 纯函数：喷雪发射率（粒/秒），上限 150（P1-2）。 */
@@ -1218,6 +1285,8 @@ export class Renderer {
   private trailDistance = 0;
   private trailLastX = 0;
   private trailLastZ = 0;
+  private trailLastHeading = 0;
+  private trailLastEdge = 0;
   private trailHasLast = false;
 
   private readonly spray: THREE.Points;
@@ -2868,19 +2937,19 @@ export class Renderer {
     }
   }
 
-  private dropTrailSegment(state: SkiState, elapsed: number): void {
-    const rx = Math.cos(state.heading);
-    const rz = -Math.sin(state.heading);
-    const width = trailWidthForEdge(state.edge);
+  private dropTrailSegment(sample: TrailSample, elapsed: number): void {
+    const rx = Math.cos(sample.heading);
+    const rz = -Math.sin(sample.heading);
+    const width = trailWidthForEdge(sample.edge);
     for (const side of [-1, 1]) {
-      const x = state.x + rx * side * TRAIL_OFFSET;
-      const z = state.z + rz * side * TRAIL_OFFSET;
+      const x = sample.x + rx * side * TRAIL_OFFSET;
+      const z = sample.z + rz * side * TRAIL_OFFSET;
       const y = heightAt(x, z) + 0.035;
       const n = normalAt(x, z, 1);
       const dummy = this.trailDummy;
       dummy.position.set(x, y, z);
       dummy.quaternion.setFromUnitVectors(UP, this.tmpNormal.set(n.nx, n.ny, n.nz).normalize());
-      dummy.rotateY(state.heading + state.edge * 0.25);
+      dummy.rotateY(sample.heading + sample.edge * 0.25);
       dummy.scale.set(width, 1, TRAIL_LENGTH);
       dummy.updateMatrix();
       const index = this.trailCursor;
@@ -2888,7 +2957,7 @@ export class Renderer {
       this.trailMesh.setMatrixAt(index, dummy.matrix);
       this.trailMesh.setColorAt(index, this.trailTrackColor);
       this.trailBirth[index] = elapsed;
-      this.trailStrength[index] = trailVisibilityForEdge(state.edge);
+      this.trailStrength[index] = trailVisibilityForEdge(sample.edge);
     }
   }
 
@@ -2900,21 +2969,22 @@ export class Renderer {
       this.trailHasLast = false;
       this.trailDistance = 0;
     } else {
-      const moved = Math.hypot(state.x - this.trailLastX, state.z - this.trailLastZ);
-      if (!this.trailHasLast || moved > 6) {
-        this.trailHasLast = true;
-        this.trailDistance = 0;
-      } else {
-        this.trailDistance += moved;
-      }
+      // 专家意见2 P1：按 TRAIL_SPACING 沿上一帧→当前帧的运动向量插值生成采样点，
+      // 低帧率或高速（一帧跨多个间距）时滑痕仍然连续，不重叠、不断裂。
+      const step = trailSamplesForStep({
+        last: this.trailHasLast
+          ? { x: this.trailLastX, z: this.trailLastZ, heading: this.trailLastHeading, edge: this.trailLastEdge }
+          : null,
+        current: { x: state.x, z: state.z, heading: state.heading, edge: state.edge },
+        carry: this.trailDistance,
+      });
+      for (const sample of step.samples) this.dropTrailSegment(sample, elapsed);
+      this.trailDistance = step.carry;
       this.trailLastX = state.x;
       this.trailLastZ = state.z;
-      let guard = 0;
-      while (this.trailDistance >= TRAIL_SPACING && guard < 8) {
-        this.trailDistance -= TRAIL_SPACING;
-        this.dropTrailSegment(state, elapsed);
-        guard += 1;
-      }
+      this.trailLastHeading = state.heading;
+      this.trailLastEdge = state.edge;
+      this.trailHasLast = true;
     }
 
     const dummy = this.trailDummy;
