@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as THREE from "three";
 import {
   NEAR_TREE_DISTANCE,
   TREE_VARIANTS,
@@ -7,6 +8,8 @@ import {
   cameraRollTarget,
   cloudPuffSpecs,
   createTerrainHeightField,
+  createTerrainNormalTexture,
+  createTerrainRoughnessTexture,
   deterministicReplayPoses,
   landingCompressionForTimer,
   landingEffectSpec,
@@ -42,6 +45,7 @@ import {
   terrainNormalBytes,
   terrainRoughnessBytes,
   terrainSastrugiHeight,
+  terrainTextureFilter,
   trailVisibilityForEdge,
   trailWidthForEdge,
   treeCorridorDistance,
@@ -294,6 +298,42 @@ test("程序化雪面贴图：高度场确定、法线/粗糙度字节范围合�
     assert.equal(rough[i], rough[i + 2]);
     assert.ok(rough[i] >= Math.round(0.78 * 255) && rough[i] <= Math.round(0.96 * 255));
   }
+});
+
+test("雪面贴图过滤：线性放大 + 三线性 mipmap + 各向异性（专家意见2 P0-问题一）", () => {
+  const plain = new THREE.DataTexture(new Uint8Array(4), 1, 1, THREE.RGBAFormat);
+  assert.equal(plain.magFilter, THREE.NearestFilter, "DataTexture 默认放大过滤为最近邻（问题根因）");
+  assert.equal(plain.minFilter, THREE.NearestFilter, "DataTexture 默认缩小过滤为最近邻（问题根因）");
+  assert.equal(plain.generateMipmaps, false, "DataTexture 默认不生成 mipmap（问题根因）");
+
+  const filter = terrainTextureFilter(16);
+  assert.equal(filter.magFilter, THREE.LinearFilter);
+  assert.equal(filter.minFilter, THREE.LinearMipmapLinearFilter);
+  assert.equal(filter.generateMipmaps, true);
+  assert.equal(filter.anisotropy, 8, "各向异性应封顶 8");
+  assert.equal(terrainTextureFilter(2).anisotropy, 2, "设备上限低于 8 时按设备能力");
+  assert.equal(terrainTextureFilter(0).anisotropy, 1, "下限夹取 1");
+  assert.equal(terrainTextureFilter(-4).anisotropy, 1);
+  assert.equal(terrainTextureFilter(Number.NaN).anisotropy, 1, "非有限输入按 1 处理");
+
+  const normal = createTerrainNormalTexture(64, 0x7e44a1, 16);
+  assert.equal(normal.image.width, 64);
+  assert.equal(normal.image.height, 64);
+  assert.equal(normal.magFilter, THREE.LinearFilter);
+  assert.equal(normal.minFilter, THREE.LinearMipmapLinearFilter);
+  assert.equal(normal.generateMipmaps, true);
+  assert.equal(normal.anisotropy, 8);
+  assert.equal(normal.wrapS, THREE.RepeatWrapping);
+  assert.equal(normal.wrapT, THREE.RepeatWrapping);
+  assert.deepEqual([normal.repeat.x, normal.repeat.y], [21, 90]);
+
+  const rough = createTerrainRoughnessTexture(64, 0x1234, 4);
+  assert.equal(rough.image.width, 64);
+  assert.equal(rough.magFilter, THREE.LinearFilter);
+  assert.equal(rough.minFilter, THREE.LinearMipmapLinearFilter);
+  assert.equal(rough.generateMipmaps, true);
+  assert.equal(rough.anisotropy, 4);
+  assert.deepEqual([rough.repeat.x, rough.repeat.y], [21, 90]);
 });
 
 test("特效/相机/落地纯函数：雪痕宽度、喷雪发射率与爆发、滚转、下沉、落地压缩", () => {

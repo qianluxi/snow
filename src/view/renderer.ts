@@ -918,6 +918,71 @@ export function terrainRoughnessBytes(size: number, seed: number): Uint8Array {
   return data;
 }
 
+/** 雪面贴图沿 x/z 的重复次数（覆盖 340 m × 1440 m 地形）。 */
+const TERRAIN_TEXTURE_REPEAT_X = 21;
+const TERRAIN_TEXTURE_REPEAT_Z = 90;
+/** 雪面贴图各向异性上限（专家意见2 P0-问题一）。 */
+const TERRAIN_TEXTURE_MAX_ANISOTROPY = 8;
+/** 高度场 → 法线贴图的中心差分强度。 */
+const TERRAIN_NORMAL_STRENGTH = 18;
+
+export interface TerrainTextureFilter {
+  magFilter: THREE.MagnificationTextureFilter;
+  minFilter: THREE.MinificationTextureFilter;
+  generateMipmaps: boolean;
+  anisotropy: number;
+}
+
+/**
+ * 纯函数：高频重复雪面贴图的过滤参数（专家意见2 P0-问题一）。
+ * DataTexture 默认 NearestFilter 且不生成 mipmap，远景高频法线/粗糙度细节会闪烁、出现摩尔纹；
+ * 这里统一改为线性放大 + 三线性 mipmap 缩小 + 最高 8× 各向异性（非有限/越界输入安全夹取）。
+ */
+export function terrainTextureFilter(maxAnisotropy: number): TerrainTextureFilter {
+  const anisotropy = Number.isFinite(maxAnisotropy)
+    ? clamp(Math.floor(maxAnisotropy), 1, TERRAIN_TEXTURE_MAX_ANISOTROPY)
+    : 1;
+  return {
+    magFilter: THREE.LinearFilter,
+    minFilter: THREE.LinearMipmapLinearFilter,
+    generateMipmaps: true,
+    anisotropy,
+  };
+}
+
+function applyTerrainTextureFilter(texture: THREE.DataTexture, maxAnisotropy: number): void {
+  const filter = terrainTextureFilter(maxAnisotropy);
+  texture.magFilter = filter.magFilter;
+  texture.minFilter = filter.minFilter;
+  texture.generateMipmaps = filter.generateMipmaps;
+  texture.anisotropy = filter.anisotropy;
+}
+
+/** 纯函数：雪面法线贴图（size² 高度场 → 切线空间法线，重复 21×90，线性 + mipmap + 各向异性）。 */
+export function createTerrainNormalTexture(size: number, seed: number, maxAnisotropy: number): THREE.DataTexture {
+  const height = createTerrainHeightField(size, seed);
+  const bytes = terrainNormalBytes(height, size, TERRAIN_NORMAL_STRENGTH);
+  const texture = new THREE.DataTexture(bytes, size, size, THREE.RGBAFormat);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(TERRAIN_TEXTURE_REPEAT_X, TERRAIN_TEXTURE_REPEAT_Z);
+  applyTerrainTextureFilter(texture, maxAnisotropy);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** 纯函数：雪面粗糙度贴图（size² FBM 微颗粒 + 压雪/风吹雪脊，重复 21×90，线性 + mipmap + 各向异性）。 */
+export function createTerrainRoughnessTexture(size: number, seed: number, maxAnisotropy: number): THREE.DataTexture {
+  const bytes = terrainRoughnessBytes(size, seed);
+  const texture = new THREE.DataTexture(bytes, size, size, THREE.RGBAFormat);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(TERRAIN_TEXTURE_REPEAT_X, TERRAIN_TEXTURE_REPEAT_Z);
+  applyTerrainTextureFilter(texture, maxAnisotropy);
+  texture.needsUpdate = true;
+  return texture;
+}
+
 function parseHexColor(hex: string): [number, number, number] | null {
   const match = /^#([0-9a-f]{6})$/i.exec(hex);
   if (!match) return null;
@@ -2097,26 +2162,11 @@ export class Renderer {
   }
 
   private createTerrainNormalMap(): THREE.DataTexture {
-    const size = 512;
-    const height = createTerrainHeightField(size, TERRAIN_TEXTURE_SEED);
-    const bytes = terrainNormalBytes(height, size, 18);
-    const texture = new THREE.DataTexture(bytes, size, size, THREE.RGBAFormat);
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
-    texture.repeat.set(21, 90);
-    texture.needsUpdate = true;
-    return texture;
+    return createTerrainNormalTexture(512, TERRAIN_TEXTURE_SEED, this.webgl.capabilities.getMaxAnisotropy());
   }
 
   private createTerrainRoughnessMap(): THREE.DataTexture {
-    const size = 256;
-    const bytes = terrainRoughnessBytes(size, TERRAIN_TEXTURE_SEED ^ 0x51f15e);
-    const texture = new THREE.DataTexture(bytes, size, size, THREE.RGBAFormat);
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
-    texture.repeat.set(21, 90);
-    texture.needsUpdate = true;
-    return texture;
+    return createTerrainRoughnessTexture(256, TERRAIN_TEXTURE_SEED ^ 0x51f15e, this.webgl.capabilities.getMaxAnisotropy());
   }
 
   /** 地形侧向 90 m 裙边（P1-3）：内缘沿用顶点色公式，外缘过渡到雾色，只改渲染网格。 */
