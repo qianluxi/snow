@@ -6,6 +6,7 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {
   ADAPTIVE_DPR_WINDOW_FRAMES,
   adaptiveDprWindow,
@@ -88,7 +89,7 @@ export function trailCapacityFor(maxSpeed: number, spacing: number, lifetime: nu
 }
 
 const TRAIL_SPACING = 0.75;
-const TRAIL_LENGTH = 0.95;
+const TRAIL_LENGTH = 1.9;
 const TRAIL_LIFETIME = 10;
 const TRAIL_FADE_TIME = 2;
 const TRAIL_OFFSET = 0.3;
@@ -763,6 +764,471 @@ export function skiBoardLayout(): readonly SkiBoardSegment[] {
 /** 纯函数：雪板前后固定器/释放杆锚点（专家意见 #4：固定器细节）。 */
 export function skiBindingSpec(): SkiBindingSpec {
   return { toeZ: 0.22, heelZ: -0.26, plateY: 0.12, leverY: 0.185 };
+}
+
+// —— 滑雪者造型几何 ——
+// 借鉴参考项目 pinecrest-plow 的做法：平滑着色 + 旋转体/倒角挤出塑造连续轮廓，
+// 配合 PBR 粗糙度/金属度/清漆对比与分层小件；不再用平面着色（flatShading）的圆柱/方块拼接。
+
+/** 雪板平滑放样沿用原板身/板头布局覆盖的长度区间。 */
+export const SKI_TAIL_Z = -1.03;
+export const SKI_TIP_Z = 1.3;
+const SKI_TIP_LIFT_START = 0.86;
+const SKI_TAIL_LIFT_START = -0.93;
+const SKI_TIP_LIFT = 0.42;
+const SKI_TAIL_LIFT = 0.055;
+const SKI_CENTER_Y = 0.048;
+
+export interface SkiSection {
+  halfWidth: number;
+  thickness: number;
+  lift: number;
+}
+
+const SKI_HALF_WIDTH_KNOTS: readonly (readonly [number, number])[] = [
+  [-1.03, 0.012],
+  [-1.0, 0.086],
+  [-0.92, 0.103],
+  [-0.78, 0.106],
+  [-0.4, 0.094],
+  [0.02, 0.08],
+  [0.36, 0.092],
+  [0.66, 0.106],
+  [0.86, 0.105],
+  [0.98, 0.098],
+  [1.1, 0.082],
+  [1.2, 0.06],
+  [1.27, 0.036],
+  [1.3, 0.012],
+];
+
+function smoothStep01(t: number): number {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
+/** 按节点分段 smoothstep 插值（一阶连续，避免折线拐角在平滑着色下显形）。 */
+function smoothKnots(knots: readonly (readonly [number, number])[], x: number): number {
+  if (!(x > knots[0][0])) return knots[0][1];
+  for (let i = 1; i < knots.length; i++) {
+    const [x1, v1] = knots[i];
+    if (x <= x1) {
+      const [x0, v0] = knots[i - 1];
+      return v0 + (v1 - v0) * smoothStep01((x - x0) / Math.max(1e-6, x1 - x0));
+    }
+  }
+  return knots[knots.length - 1][1];
+}
+
+/**
+ * 纯函数：平滑放样雪板在 z 处的截面参数（侧切板腰、圆弧板头、连续上翘、板尾微翘）。
+ * 板长仍覆盖 [-1.03, 1.30]（与 skiBoardLayout/skiTipLayout 一致），但由单一连续曲面构成。
+ */
+export function skiSectionAt(z: number): SkiSection {
+  const zz = clamp(Number.isFinite(z) ? z : 0, SKI_TAIL_Z, SKI_TIP_Z);
+  const halfWidth = smoothKnots(SKI_HALF_WIDTH_KNOTS, zz);
+  const tipU = clamp((zz - SKI_TIP_LIFT_START) / (SKI_TIP_Z - SKI_TIP_LIFT_START), 0, 1);
+  const tailU = clamp((SKI_TAIL_LIFT_START - zz) / (SKI_TAIL_LIFT_START - SKI_TAIL_Z), 0, 1);
+  const lift = SKI_TIP_LIFT * Math.pow(tipU, 2.2) + SKI_TAIL_LIFT * tailU * tailU;
+  const thickness = 0.03 - 0.012 * tipU - 0.006 * tailU;
+  return { halfWidth, thickness, lift };
+}
+
+type SkiRingKind = "base" | "edge" | "top" | "accent";
+
+/**
+ * 雪板截面环（归一化 x/y）：圆角侧壁 + 顶面板 + 底部滑行面；
+ * 顶面在 |nx|∈[0.195,0.355] 处用相邻重复点界定出两条清晰撞色条。
+ */
+const SKI_RING: readonly (readonly [number, number, SkiRingKind])[] = [
+  [-1.0, -0.28, "edge"],
+  [-1.0, 0.22, "edge"],
+  [-0.93, 0.6, "edge"],
+  [-0.84, 0.84, "top"],
+  [-0.4, 0.94, "top"],
+  [-0.365, 0.95, "top"],
+  [-0.355, 0.95, "accent"],
+  [-0.195, 0.98, "accent"],
+  [-0.185, 0.98, "top"],
+  [0.185, 0.98, "top"],
+  [0.195, 0.98, "accent"],
+  [0.355, 0.95, "accent"],
+  [0.365, 0.95, "top"],
+  [0.84, 0.84, "top"],
+  [0.93, 0.6, "edge"],
+  [1.0, 0.22, "edge"],
+  [1.0, -0.28, "edge"],
+  [0.84, -0.78, "base"],
+  [0.3, -0.92, "base"],
+  [-0.3, -0.92, "base"],
+  [-0.84, -0.78, "base"],
+];
+
+/** 平滑放样雪板：单一连续曲面（圆角板刃、侧切、上翘板头、双条雪板涂装），顶点色 + 平滑法线。 */
+export function createSkiGeometry(): THREE.BufferGeometry {
+  const stationCount = 34;
+  const ringCount = SKI_RING.length;
+  const vertexCount = (stationCount + 1) * ringCount;
+  const positions = new Float32Array(vertexCount * 3);
+  const colors = new Float32Array(vertexCount * 3);
+  const palette: Record<SkiRingKind, THREE.Color> = {
+    base: new THREE.Color(STYLE.skierSki),
+    edge: new THREE.Color(STYLE.skierPole),
+    top: new THREE.Color(STYLE.skierSki),
+    accent: new THREE.Color(STYLE.skierJacketTrim),
+  };
+  let p = 0;
+  for (let i = 0; i <= stationCount; i++) {
+    const z = SKI_TAIL_Z + ((SKI_TIP_Z - SKI_TAIL_Z) * i) / stationCount;
+    const section = skiSectionAt(z);
+    const centerY = SKI_CENTER_Y + section.lift;
+    for (let r = 0; r < ringCount; r++) {
+      const [nx, ny, kind] = SKI_RING[r];
+      positions[p] = nx * section.halfWidth;
+      positions[p + 1] = centerY + ny * section.thickness * 0.5;
+      positions[p + 2] = z;
+      const c = palette[kind];
+      colors[p] = c.r;
+      colors[p + 1] = c.g;
+      colors[p + 2] = c.b;
+      p += 3;
+    }
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < stationCount; i++) {
+    for (let r = 0; r < ringCount; r++) {
+      const r2 = (r + 1) % ringCount;
+      const a = i * ringCount + r;
+      const b = i * ringCount + r2;
+      const c = (i + 1) * ringCount + r;
+      const d = (i + 1) * ringCount + r2;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * 平滑锥形肢体（旋转体：两端半球收口、中段微鼓），用于衣袖/裤腿/袖口。
+ * 几何自 y=0（上端关节）向下延伸至 y=-length。
+ */
+export function taperedLimbGeometry(
+  radiusTop: number,
+  radiusBottom: number,
+  length: number,
+  radial = 14,
+): THREE.LatheGeometry {
+  const rTop = Math.max(0.001, radiusTop);
+  const rBot = Math.max(0.001, radiusBottom);
+  const len = Math.max(0.01, length);
+  const capBottom = Math.min(rBot * 0.5, len * 0.18);
+  const capTop = Math.min(rTop * 0.5, len * 0.18);
+  const points: THREE.Vector2[] = [new THREE.Vector2(0, 0)];
+  const capSteps = 5;
+  for (let i = 1; i <= capSteps; i++) {
+    const a = (i / capSteps) * (Math.PI / 2);
+    points.push(new THREE.Vector2(rBot * Math.sin(a), capBottom * (1 - Math.cos(a))));
+  }
+  const bodyStart = capBottom;
+  const bodyEnd = len - capTop;
+  const midSamples = 7;
+  for (let i = 1; i <= midSamples; i++) {
+    const t = i / midSamples;
+    const base = rBot + (rTop - rBot) * smoothStep01(t);
+    const bulge = Math.sin(Math.PI * t) * Math.min(rBot, rTop) * 0.06;
+    points.push(new THREE.Vector2(base + bulge, bodyStart + (bodyEnd - bodyStart) * t));
+  }
+  for (let i = 1; i <= capSteps; i++) {
+    const a = (i / capSteps) * (Math.PI / 2);
+    points.push(new THREE.Vector2(rTop * Math.cos(a), bodyEnd + capTop * Math.sin(a)));
+  }
+  const geo = new THREE.LatheGeometry(points, radial);
+  geo.translate(0, -len, 0);
+  return geo;
+}
+
+/** 合并重复顶点后重算法线：让倒角挤出的圆角过渡在平滑着色下连续，不显棱面。 */
+function smoothGeometryNormals(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const merged = mergeVertices(geo, 1e-4);
+  merged.computeVertexNormals();
+  geo.dispose();
+  return merged;
+}
+
+/** 圆角倒角面板（XY 圆角矩形沿 Z 居中挤出，合并顶点后平滑法线），用于背包/口袋/固定器/鞋扣等小件。 */
+export function roundedPanelGeometry(
+  width: number,
+  height: number,
+  depth: number,
+  radius = 0.04,
+  bevel = 0.02,
+  curveSegments = 6,
+): THREE.BufferGeometry {
+  const w = Math.max(0.004, width);
+  const h = Math.max(0.004, height);
+  const d = Math.max(0.004, depth);
+  const bv = Math.min(Math.max(0, bevel), d * 0.45, w * 0.45, h * 0.45);
+  // 倒角会在轮廓外扩 bevelSize，这里先内缩芯部尺寸，保证最终包围盒等于请求的 width/height/depth。
+  const shapeW = Math.max(0.002, w - bv * 2);
+  const shapeH = Math.max(0.002, h - bv * 2);
+  const r = Math.min(Math.max(0, radius - bv), shapeW / 2 - 0.0005, shapeH / 2 - 0.0005);
+  const x = -shapeW / 2;
+  const y = -shapeH / 2;
+  const shape = new THREE.Shape();
+  shape.moveTo(x + r, y);
+  shape.lineTo(x + shapeW - r, y);
+  shape.quadraticCurveTo(x + shapeW, y, x + shapeW, y + r);
+  shape.lineTo(x + shapeW, y + shapeH - r);
+  shape.quadraticCurveTo(x + shapeW, y + shapeH, x + shapeW - r, y + shapeH);
+  shape.lineTo(x + r, y + shapeH);
+  shape.quadraticCurveTo(x, y + shapeH, x, y + shapeH - r);
+  shape.lineTo(x, y + r);
+  shape.quadraticCurveTo(x, y, x + r, y);
+  const core = Math.max(0.002, d - bv * 2);
+  const ext = new THREE.ExtrudeGeometry(shape, {
+    depth: core,
+    bevelEnabled: bv > 0,
+    bevelThickness: bv,
+    bevelSize: bv,
+    bevelSegments: 4,
+    curveSegments,
+  });
+  ext.translate(0, 0, -core / 2);
+  return smoothGeometryNormals(ext);
+}
+
+/**
+ * 雪靴：侧面轮廓（平鞋底、上翘圆鞋头、脚背弧线、高帮鞋舌）倒角挤出的平滑壳体。
+ * 坐标：z 前后（鞋头 +z）、y 自鞋底向上、x 居中；放在雪板上时再加鞋底高度。
+ */
+export function createBootGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.2, 0);
+  shape.lineTo(0.13, 0);
+  shape.quadraticCurveTo(0.212, 0.006, 0.22, 0.072);
+  shape.quadraticCurveTo(0.222, 0.122, 0.16, 0.152);
+  shape.quadraticCurveTo(0.085, 0.178, 0.05, 0.24);
+  shape.quadraticCurveTo(0.024, 0.31, 0.036, 0.415);
+  shape.lineTo(-0.135, 0.415);
+  shape.quadraticCurveTo(-0.175, 0.33, -0.166, 0.22);
+  shape.quadraticCurveTo(-0.158, 0.12, -0.2, 0.06);
+  shape.closePath();
+  const bevel = 0.02;
+  const width = 0.17;
+  const core = Math.max(0.01, width - bevel * 2);
+  const ext = new THREE.ExtrudeGeometry(shape, {
+    depth: core,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 4,
+    curveSegments: 8,
+  });
+  ext.rotateY(-Math.PI / 2);
+  ext.computeBoundingBox();
+  const box = ext.boundingBox;
+  if (box) ext.translate(-(box.min.x + box.max.x) / 2, 0, 0);
+  return smoothGeometryNormals(ext);
+}
+
+const TORSO_RADIUS_KNOTS: readonly (readonly [number, number])[] = [
+  [-0.47, 0.255],
+  [-0.43, 0.292],
+  [-0.34, 0.316],
+  [-0.2, 0.334],
+  [-0.04, 0.354],
+  [0.12, 0.373],
+  [0.24, 0.374],
+  [0.34, 0.345],
+  [0.41, 0.275],
+  [0.455, 0.19],
+  [0.475, 0.14],
+];
+const TORSO_DEPTH_SCALE = 0.68;
+
+/** 纯函数：上衣躯干在局部高度 y 处的横截面半径（下摆微张、胸口饱满、肩部圆收）。 */
+export function torsoRadiusAt(y: number): number {
+  const yy = clamp(Number.isFinite(y) ? y : 0, -0.47, 0.475);
+  return smoothKnots(TORSO_RADIUS_KNOTS, yy);
+}
+
+/** 上衣躯干：平滑旋转体（椭圆截面，z 向压扁 0.68）。 */
+export function createTorsoGeometry(): THREE.LatheGeometry {
+  const points: THREE.Vector2[] = [new THREE.Vector2(0, -0.47)];
+  const samples = 20;
+  for (let i = 0; i <= samples; i++) {
+    const y = -0.47 + (0.945 * i) / samples;
+    points.push(new THREE.Vector2(torsoRadiusAt(y), y));
+  }
+  points.push(new THREE.Vector2(0, 0.475));
+  const geo = new THREE.LatheGeometry(points, 22);
+  geo.scale(1, 1, TORSO_DEPTH_SCALE);
+  return geo;
+}
+
+/** 贴合躯干曲面的环形色带（胸条/下摆）。
+ * 带子比躯干半径外扩 offset，上下唇边回收到躯干内部形成可见厚度。 */
+function createTorsoBandGeometry(y0: number, y1: number, offset = 0.008): THREE.LatheGeometry {
+  const points: THREE.Vector2[] = [];
+  const samples = 6;
+  points.push(new THREE.Vector2(torsoRadiusAt(y0) - 0.004, y0));
+  points.push(new THREE.Vector2(torsoRadiusAt(y0) + offset, y0 + 0.006));
+  for (let i = 1; i < samples; i++) {
+    const y = y0 + ((y1 - y0) * i) / samples;
+    points.push(new THREE.Vector2(torsoRadiusAt(y) + offset, y));
+  }
+  points.push(new THREE.Vector2(torsoRadiusAt(y1) + offset, y1 - 0.006));
+  points.push(new THREE.Vector2(torsoRadiusAt(y1) - 0.004, y1));
+  const geo = new THREE.LatheGeometry(points, 22);
+  geo.scale(1, 1, TORSO_DEPTH_SCALE);
+  return geo;
+}
+
+export interface SkierMaterialSpec {
+  token: string;
+  roughness: number;
+  metalness: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  sheen?: boolean;
+  vertexColors?: boolean;
+}
+
+/**
+ * 骑手材质规格：借鉴参考游戏的 PBR 对比手法——
+ * 织物哑光（上衣/裤子粗糙度 0.6–0.8 + 绒面 sheen）、头盔清漆亮面、镜片低粗糙高金属/清漆、
+ * 雪杖与固定器金属质感、雪板清漆板面 + 顶点色涂装。
+ */
+export const SKIER_MATERIAL_SPECS = {
+  ski: {
+    token: STYLE.skierSki,
+    roughness: 0.24,
+    metalness: 0.2,
+    clearcoat: 0.6,
+    clearcoatRoughness: 0.16,
+    vertexColors: true,
+  },
+  jacket: { token: STYLE.skierJacket, roughness: 0.62, metalness: 0.02, sheen: true },
+  trim: { token: STYLE.skierJacketTrim, roughness: 0.68, metalness: 0.02, sheen: true },
+  zip: { token: STYLE.skierJacketZip, roughness: 0.32, metalness: 0.65 },
+  pants: { token: STYLE.skierPants, roughness: 0.78, metalness: 0.02, sheen: true },
+  kneePad: { token: STYLE.skierKneePad, roughness: 0.55, metalness: 0.08 },
+  helmet: {
+    token: STYLE.skierHelmet,
+    roughness: 0.28,
+    metalness: 0.06,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.1,
+  },
+  goggleFrame: { token: STYLE.skierGoggle, roughness: 0.5, metalness: 0.1 },
+  goggleLens: {
+    token: STYLE.skierGoggleLens,
+    roughness: 0.05,
+    metalness: 0.45,
+    clearcoat: 1,
+    clearcoatRoughness: 0.03,
+  },
+  pole: { token: STYLE.skierPole, roughness: 0.28, metalness: 0.8 },
+  grip: { token: STYLE.skierPoleGrip, roughness: 0.78, metalness: 0.02 },
+  glove: { token: STYLE.skierGlove, roughness: 0.62, metalness: 0.02 },
+  boot: {
+    token: STYLE.skierBoot,
+    roughness: 0.4,
+    metalness: 0.05,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.3,
+  },
+  backpack: { token: STYLE.skierBackpack, roughness: 0.72, metalness: 0.02, sheen: true },
+  hardware: { token: STYLE.skierSkiTip, roughness: 0.32, metalness: 0.7 },
+} as const satisfies Record<string, SkierMaterialSpec>;
+
+function makeSkierMaterial(spec: SkierMaterialSpec): THREE.MeshStandardMaterial {
+  const color = new THREE.Color(spec.token);
+  const common = {
+    color,
+    roughness: spec.roughness,
+    metalness: spec.metalness,
+    vertexColors: spec.vertexColors === true,
+  };
+  if (spec.clearcoat === undefined && spec.sheen !== true) {
+    return new THREE.MeshStandardMaterial(common);
+  }
+  return new THREE.MeshPhysicalMaterial({
+    ...common,
+    clearcoat: spec.clearcoat ?? 0,
+    clearcoatRoughness: spec.clearcoatRoughness ?? 0.2,
+    sheen: spec.sheen ? 0.5 : 0,
+    sheenRoughness: 0.55,
+    sheenColor: color.clone().lerp(new THREE.Color(0xffffff), 0.55),
+  });
+}
+
+/**
+ * 参考 pinecrest-plow 的程序化 Canvas 接触阴影：径向渐变 white→transparent，
+ * 用 map 的 alpha 做柔边衰减，取代硬边圆片贴片。
+ */
+export function createSoftRadialTexture(size = 128): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const grad = ctx.createRadialGradient(size / 2, size / 2, size * 0.03, size / 2, size / 2, size * 0.5);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.42, "rgba(255,255,255,0.86)");
+  grad.addColorStop(0.78, "rgba(255,255,255,0.34)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+/**
+ * 滑痕印章贴图：带状柔边（宽度方向 15% 羽化、长度方向仅两端收口，中段满幅）。
+ * 配合 TRAIL_LENGTH(1.9) ≥ 2.5×TRAIL_SPACING(0.75)，相邻实例充分重叠成连续雪槽，
+ * 不会出现椭圆印章首尾相接的"鱼鳞/方块"节奏。
+ */
+export function createTrailStampTexture(size = 64): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const image = ctx.createImageData(size, size);
+  const edgeFeather = 0.16;
+  const capFeather = 0.1;
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const cap = smoothStep01(Math.min(v, 1 - v) / capFeather);
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5) / size;
+      const side = smoothStep01(Math.min(u, 1 - u) / edgeFeather);
+      const idx = (y * size + x) * 4;
+      image.data[idx] = 255;
+      image.data[idx + 1] = 255;
+      image.data[idx + 2] = 255;
+      image.data[idx + 3] = Math.round(255 * side * cap);
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
 }
 
 export interface PoseInput {
@@ -2617,10 +3083,14 @@ export class Renderer {
   }
 
   private buildBlobShadow(): THREE.Mesh {
-    const geo = new THREE.CircleGeometry(1, 20);
+    // 柔边接触阴影：径向渐变贴图作为 map 的 alpha（参考 pinecrest-plow 的接触阴影手法），
+    // 取代硬边圆片，落点周围自然过渡到雪面。
+    const geo = new THREE.CircleGeometry(1, 40);
     geo.rotateX(-Math.PI / 2);
+    const shadowTexture = createSoftRadialTexture(128);
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(STYLE.blobShadow),
+      map: shadowTexture ?? undefined,
       transparent: true,
       opacity: this.profile.blobShadowOpacity,
       depthWrite: false,
@@ -2820,10 +3290,13 @@ export class Renderer {
   private buildTrailPool(): THREE.InstancedMesh {
     const geo = new THREE.PlaneGeometry(1, 1);
     geo.rotateX(-Math.PI / 2);
+    // 柔边压雪印章：段间重叠融合成连续雪槽，边缘略有毛边（参考参考项目的程序化 Canvas 贴图手法）。
+    const stampTexture = createTrailStampTexture(64);
     const mat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
+      map: stampTexture ?? undefined,
       transparent: true,
-      opacity: 0.5,
+      opacity: 0.3,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -3160,24 +3633,25 @@ export class Renderer {
   }
 
   private buildSkier(body: THREE.Group): void {
-    const material = (token: string, roughness: number): THREE.MeshStandardMaterial =>
-      new THREE.MeshStandardMaterial({ color: new THREE.Color(token), flatShading: true, roughness });
-
-    const skiMat = material(STYLE.skierSki, 0.55);
-    const skiTipMat = material(STYLE.skierSkiTip, 0.5);
-    const jacketMat = material(STYLE.skierJacket, 0.75);
-    const trimMat = material(STYLE.skierJacketTrim, 0.7);
-    const zipMat = material(STYLE.skierJacketZip, 0.6);
-    const pantsMat = material(STYLE.skierPants, 0.8);
-    const kneePadMat = material(STYLE.skierKneePad, 0.65);
-    const helmetMat = material(STYLE.skierHelmet, 0.5);
-    const goggleMat = material(STYLE.skierGoggle, 0.25);
-    const lensMat = material(STYLE.skierGoggleLens, 0.15);
-    const poleMat = material(STYLE.skierPole, 0.4);
-    const gripMat = material(STYLE.skierPoleGrip, 0.75);
-    const gloveMat = material(STYLE.skierGlove, 0.7);
-    const bootMat = material(STYLE.skierBoot, 0.65);
-    const packMat = material(STYLE.skierBackpack, 0.8);
+    // 材质：平滑着色 + PBR 对比（织物哑光绒面 / 头盔清漆 / 镜片金属反光 / 雪杖金属），
+    // 取代旧版 flatShading 圆柱与方块的"拼接积木"观感。
+    const specs = SKIER_MATERIAL_SPECS;
+    const skiMat = makeSkierMaterial(specs.ski);
+    const jacketMat = makeSkierMaterial(specs.jacket);
+    const trimMat = makeSkierMaterial(specs.trim);
+    const zipMat = makeSkierMaterial(specs.zip);
+    const pantsMat = makeSkierMaterial(specs.pants);
+    const kneePadMat = makeSkierMaterial(specs.kneePad);
+    const helmetMat = makeSkierMaterial(specs.helmet);
+    const goggleMat = makeSkierMaterial(specs.goggleFrame);
+    const lensMat = makeSkierMaterial(specs.goggleLens);
+    lensMat.emissive = new THREE.Color(STYLE.skierGoggleLens).multiplyScalar(0.22);
+    const poleMat = makeSkierMaterial(specs.pole);
+    const gripMat = makeSkierMaterial(specs.grip);
+    const gloveMat = makeSkierMaterial(specs.glove);
+    const bootMat = makeSkierMaterial(specs.boot);
+    const packMat = makeSkierMaterial(specs.backpack);
+    const hardwareMat = makeSkierMaterial(specs.hardware);
 
     const add = (
       parent: THREE.Object3D,
@@ -3198,127 +3672,178 @@ export class Renderer {
       return mesh;
     };
 
-    // 双板：侧切板身 + 四段弧形上翘板头 + 前后固定器/释放杆 + 靴筒，绕前进轴（z）滚转模拟压刃。
-    const skiPivots: THREE.Group[] = [];
-    const tipLayout = skiTipLayout();
-    const boardLayout = skiBoardLayout();
+    // —— 双板：平滑放样雪板（侧切板腰、连续上翘板头、双条涂装）+ 圆角金属固定器 + 成型雪靴/鞋扣/侧拉片 ——
+    const skiGeo = createSkiGeometry();
+    const bootGeo = createBootGeometry();
     const binding = skiBindingSpec();
+    const buckleGeo = new THREE.CylinderGeometry(0.019, 0.019, 0.235, 10);
+    const bootTabGeo = roundedPanelGeometry(0.028, 0.075, 0.15, 0.012, 0.006);
+    const toeHousingGeo = roundedPanelGeometry(0.19, 0.062, 0.13, 0.03, 0.014);
+    const heelHousingGeo = roundedPanelGeometry(0.19, 0.075, 0.12, 0.03, 0.014);
+    const leverGeo = roundedPanelGeometry(0.07, 0.028, 0.11, 0.012, 0.008);
+    const skiPivots: THREE.Group[] = [];
     for (const side of [-1, 1]) {
       const ski = new THREE.Group();
       ski.position.set(side * 0.3, 0, 0);
       body.add(ski);
-      for (const segment of boardLayout) {
-        add(ski, new THREE.BoxGeometry(segment.width, 0.075, segment.length), skiMat, 0, segment.y, segment.z, segment.rx);
+      add(ski, skiGeo, skiMat, 0, 0, 0);
+      add(ski, toeHousingGeo, hardwareMat, 0, 0.095, binding.toeZ + 0.055);
+      add(ski, heelHousingGeo, hardwareMat, 0, 0.102, binding.heelZ - 0.055);
+      add(ski, leverGeo, packMat, 0, binding.leverY, binding.heelZ - 0.105, -0.55, 0, 0);
+      add(ski, bootGeo, bootMat, 0, 0.058, -0.02);
+      add(ski, buckleGeo, hardwareMat, 0, 0.058 + 0.29, -0.02 + 0.05, 0, 0, Math.PI / 2);
+      add(ski, buckleGeo, hardwareMat, 0, 0.058 + 0.39, -0.02 - 0.045, 0, 0, Math.PI / 2);
+      for (const tabSide of [-1, 1]) {
+        add(ski, bootTabGeo, trimMat, tabSide * 0.104, 0.058 + 0.355, -0.02 - 0.055);
       }
-      for (const segment of tipLayout) {
-        add(
-          ski,
-          new THREE.BoxGeometry(0.24 * segment.radiusScale, 0.072 * segment.radiusScale, segment.length),
-          skiTipMat,
-          0,
-          segment.y,
-          segment.z,
-          segment.rx,
-        );
-      }
-      // 固定器：独立趾部/跟部金属底板 + 跟部释放杆，与雪靴形成层次。
-      add(ski, new THREE.BoxGeometry(0.3, 0.045, 0.12), trimMat, 0, binding.plateY, binding.toeZ);
-      add(ski, new THREE.BoxGeometry(0.3, 0.045, 0.14), trimMat, 0, binding.plateY, binding.heelZ);
-      add(ski, new THREE.BoxGeometry(0.06, 0.11, 0.05), packMat, 0, binding.leverY, binding.heelZ - 0.04);
-      add(ski, new THREE.BoxGeometry(0.26, 0.1, 0.36), bootMat, 0, 0.16, -0.02);
-      add(ski, new THREE.CylinderGeometry(0.125, 0.15, 0.3, 6), bootMat, 0, 0.34, -0.03);
       skiPivots.push(ski);
     }
     this.skiLeft = skiPivots[0];
     this.skiRight = skiPivots[1];
 
-    // 腿：锥形大腿/小腿 + 护膝，髋部枢轴便于收身/腾空收腿。
+    // —— 腿：平滑旋转体锥形大腿/小腿 + 球形膝关节/护膝，髋部枢轴保留用于收腿/落地缓冲 ——
     const legPivots: THREE.Group[] = [];
+    const thighGeo = taperedLimbGeometry(0.156, 0.125, 0.49, 14);
+    const shinGeo = taperedLimbGeometry(0.122, 0.095, 0.31, 14);
+    const kneeGeo = new THREE.SphereGeometry(0.124, 16, 12);
+    const kneePadGeo = new THREE.SphereGeometry(0.1, 16, 12);
     for (const side of [-1, 1]) {
       const leg = new THREE.Group();
       leg.position.set(side * 0.25, 1.05, -0.2);
       body.add(leg);
-      add(leg, new THREE.CylinderGeometry(0.145, 0.112, 0.52, 6), pantsMat, 0, -0.27, 0, 0.35);
-      const pad = add(leg, new THREE.IcosahedronGeometry(0.1, 0), kneePadMat, 0, -0.42, 0.24);
-      pad.scale.set(0.9, 1, 0.75);
-      add(leg, new THREE.CylinderGeometry(0.112, 0.085, 0.5, 6), pantsMat, side * 0.015, -0.55, 0.2, -0.3);
+      add(leg, thighGeo, pantsMat, 0, 0, 0, 0.548, 0, 0);
+      add(leg, kneeGeo, pantsMat, side * 0.005, -0.418, 0.255);
+      const pad = add(leg, kneePadGeo, kneePadMat, side * 0.005, -0.378, 0.319, 0.548, 0, 0);
+      pad.scale.set(0.86, 1.05, 0.55);
+      add(leg, shinGeo, pantsMat, side * 0.005, -0.418, 0.255, -0.559, 0, 0);
       legPivots.push(leg);
     }
     this.legLeft = legPivots[0];
     this.legRight = legPivots[1];
-    const pelvis = add(body, new THREE.CylinderGeometry(0.34, 0.28, 0.3, 6), pantsMat, 0, 1.02, -0.2, 0.12);
-    pelvis.scale.z = 0.72;
 
-    // 躯干枢轴：锥形雪服 + 衣领 + 拉链 + 肩带 + 反光条 + 背包。
+    // —— 骨盆：圆润椭球 + 腰带环，与上衣下摆自然衔接 ——
+    const pelvis = add(body, new THREE.SphereGeometry(0.32, 20, 14), pantsMat, 0, 1.03, -0.17);
+    pelvis.scale.set(1, 0.64, 0.76);
+    const waistband = add(body, new THREE.TorusGeometry(0.305, 0.032, 8, 24), kneePadMat, 0, 1.12, -0.16, Math.PI / 2, 0, 0);
+    waistband.scale.set(1, 0.76, 1);
+
+    // —— 躯干：旋转体雪服（下摆微张/胸口饱满/肩部圆收）+ 胸条/立领/兜帽/拉链 + 背包 ——
     const torso = new THREE.Group();
     torso.position.set(0, 1.32, -0.1);
     body.add(torso);
-    const chest = add(torso, new THREE.CylinderGeometry(0.36, 0.27, 0.84, 6), jacketMat, 0, 0, 0);
-    chest.scale.z = 0.62;
-    add(torso, new THREE.CylinderGeometry(0.19, 0.25, 0.14, 6), trimMat, 0, 0.44, 0.02);
-    add(torso, new THREE.BoxGeometry(0.035, 0.68, 0.035), zipMat, 0, -0.02, 0.222);
-    // 兜帽：衣领后侧半包围兜帽轮廓。
-    const hood = add(torso, new THREE.CylinderGeometry(0.21, 0.25, 0.18, 6), jacketMat, 0, 0.34, -0.16, 0.35);
-    hood.scale.z = 0.72;
-    const band = add(torso, new THREE.CylinderGeometry(0.345, 0.325, 0.1, 6), trimMat, 0, 0.17, 0);
-    band.scale.z = 0.64;
-    for (const side of [-1, 1]) {
-      add(torso, new THREE.BoxGeometry(0.06, 0.62, 0.04), packMat, side * 0.16, -0.02, 0.2, 0.06, 0, side * -0.06);
-      // 护肩：雪服肩部小护具。
-      add(torso, new THREE.IcosahedronGeometry(0.09, 0), kneePadMat, side * 0.34, 0.28, 0.04).scale.set(1, 0.8, 1.1);
+    add(torso, createTorsoGeometry(), jacketMat, 0, 0, 0);
+    add(torso, createTorsoBandGeometry(0.09, 0.18), trimMat, 0, 0, 0);
+    const collar = add(torso, new THREE.TorusGeometry(0.155, 0.052, 10, 22), trimMat, 0, 0.462, 0.01, Math.PI / 2, 0, 0);
+    collar.scale.set(1, 0.78, 1);
+    const hood = add(torso, new THREE.SphereGeometry(0.2, 18, 12), jacketMat, 0, 0.345, -0.185, -0.32, 0, 0);
+    hood.scale.set(1.08, 0.62, 0.72);
+    const zipPoints: THREE.Vector3[] = [];
+    for (let i = 0; i <= 12; i++) {
+      const y = -0.44 + (0.88 * i) / 12;
+      zipPoints.push(new THREE.Vector3(0, y, torsoRadiusAt(y) * 0.68 + 0.004));
     }
-    add(torso, new THREE.CylinderGeometry(0.23, 0.19, 0.56, 6), packMat, 0, -0.02, -0.31).scale.z = 0.6;
+    add(torso, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(zipPoints), 24, 0.011, 6), zipMat, 0, 0, 0);
+
+    // 背包：圆角主包 + 浅色顶盖 + 外袋/拉链 + 双肩带（Tube 贴合肩胸曲面）。
+    add(torso, roundedPanelGeometry(0.44, 0.56, 0.22, 0.11, 0.05), packMat, 0, 0.04, -0.355);
+    add(torso, roundedPanelGeometry(0.38, 0.16, 0.2, 0.07, 0.035), pantsMat, 0, 0.255, -0.355);
+    add(torso, roundedPanelGeometry(0.3, 0.22, 0.075, 0.06, 0.022), kneePadMat, 0, -0.1, -0.47);
+    add(torso, roundedPanelGeometry(0.2, 0.02, 0.02, 0.008, 0.005), trimMat, 0, -0.02, -0.508);
+    for (const side of [-1, 1]) {
+      const strapCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.15, 0.29, -0.32),
+        new THREE.Vector3(side * 0.178, 0.41, -0.14),
+        new THREE.Vector3(side * 0.19, 0.448, 0.04),
+        new THREE.Vector3(side * 0.182, 0.33, 0.2),
+        new THREE.Vector3(side * 0.165, 0.14, 0.252),
+        new THREE.Vector3(side * 0.185, -0.08, 0.222),
+        new THREE.Vector3(side * 0.215, -0.24, 0.1),
+      ]);
+      add(torso, new THREE.TubeGeometry(strapCurve, 26, 0.026, 7), kneePadMat, 0, 0, 0);
+    }
     this.torsoGroup = torso;
 
-    // 头颈枢轴：椭圆形头盔 + 护目镜框/镜片/头带 + 顶部导流条 + 下巴护带。
+    // —— 头颈：清漆头盔 + 顶部撞色脊线 + 环绕式护目镜（弧形镜框/镜片/头带）+ 耳罩/护颈/下巴托 ——
     const head = new THREE.Group();
     head.position.set(0, 0.63, 0.16);
     torso.add(head);
-    add(head, new THREE.IcosahedronGeometry(0.31, 1), helmetMat, 0, 0, 0).scale.set(1, 0.95, 1.05);
-    add(head, new THREE.BoxGeometry(0.44, 0.18, 0.09), goggleMat, 0, 0, 0.27);
-    add(head, new THREE.BoxGeometry(0.34, 0.11, 0.04), lensMat, 0, 0, 0.335);
+    const helmet = add(head, new THREE.SphereGeometry(0.295, 30, 22), helmetMat, 0, 0, 0);
+    helmet.scale.set(1, 0.95, 1.06);
+    const crestArc = Math.PI * 0.84;
+    const crestGeo = new THREE.TorusGeometry(0.268, 0.022, 8, 28, crestArc);
+    crestGeo.rotateZ(Math.PI / 2 - crestArc / 2);
+    crestGeo.rotateY(Math.PI / 2);
+    add(head, crestGeo, trimMat, 0, 0.012, 0);
+    const goggleFrameGeo = new THREE.CylinderGeometry(0.31, 0.31, 0.17, 30, 1, true, -1.12, 2.24);
+    const goggleFrameMesh = add(head, goggleFrameGeo, goggleMat, 0, 0.01, 0);
+    goggleFrameMesh.scale.set(1, 1, 1.04);
+    const goggleLensGeo = new THREE.CylinderGeometry(0.318, 0.318, 0.12, 30, 1, true, -1.0, 2.0);
+    const goggleLensMesh = add(head, goggleLensGeo, lensMat, 0, 0.012, 0);
+    goggleLensMesh.scale.set(1, 1, 1.04);
+    const strapArc = Math.PI * 1.35;
+    const strapGeo = new THREE.TorusGeometry(0.296, 0.026, 8, 34, strapArc);
+    strapGeo.rotateX(Math.PI / 2);
+    strapGeo.rotateY(strapArc / 2 - Math.PI * 1.5);
+    add(head, strapGeo, goggleMat, 0, 0.01, 0).scale.set(1, 1, 1.05);
+    // 头带后扣：头盔后侧小调节扣，明确护目镜带的收束点。
+    add(head, roundedPanelGeometry(0.11, 0.06, 0.028, 0.016, 0.008), goggleMat, 0, 0.01, -0.332);
+    add(head, roundedPanelGeometry(0.064, 0.028, 0.012, 0.008, 0.004), trimMat, 0, 0.01, -0.35);
+    const clipGeo = roundedPanelGeometry(0.032, 0.075, 0.042, 0.012, 0.008);
     for (const side of [-1, 1]) {
-      add(head, new THREE.BoxGeometry(0.05, 0.09, 0.5), goggleMat, side * 0.29, 0, -0.02);
+      add(head, clipGeo, trimMat, side * 0.282, 0.01, 0.132, 0, side * 1.12, 0);
+      const earPad = add(head, new THREE.SphereGeometry(0.095, 16, 12), goggleMat, side * 0.272, -0.055, -0.005);
+      earPad.scale.set(0.42, 1.05, 0.92);
     }
-    add(head, new THREE.BoxGeometry(0.16, 0.04, 0.46), trimMat, 0, 0.275, 0.02);
-    add(head, new THREE.BoxGeometry(0.26, 0.09, 0.12), goggleMat, 0, -0.24, 0.2);
+    const gaiter = add(head, new THREE.CylinderGeometry(0.148, 0.19, 0.19, 20), pantsMat, 0, -0.205, 0.015);
+    gaiter.scale.set(1, 1, 0.86);
+    const chinGuard = add(head, new THREE.SphereGeometry(0.09, 16, 12), goggleMat, 0, -0.15, 0.17);
+    chinGuard.scale.set(1.25, 0.62, 0.8);
     this.headGroup = head;
 
-    // 手臂：肩枢轴 + 肘枢轴（锥形上臂/前臂、袖口、手套、带握把与圆盘的雪杖）。
-    const armUpperGeo = new THREE.CylinderGeometry(0.095, 0.08, 0.46, 6);
-    const armLowerGeo = new THREE.CylinderGeometry(0.082, 0.068, 0.46, 6);
-    const cuffGeo = new THREE.CylinderGeometry(0.09, 0.09, 0.09, 6);
-    const gloveGeo = new THREE.IcosahedronGeometry(0.12, 0);
-    const shaftGeo = new THREE.CylinderGeometry(0.018, 0.018, 1.15, 5);
-    const gripGeo = new THREE.CylinderGeometry(0.032, 0.028, 0.16, 6);
-    const basketGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.025, 6);
-    const strapGeo = new THREE.TorusGeometry(0.043, 0.011, 5, 8);
+    // —— 手臂：球形肩/肘关节 + 锥形上臂/前臂 + 袖口 + 手套（带拇指）+ 雪杖（握把/雪轮/腕带） ——
+    const shoulderGeo = new THREE.SphereGeometry(0.132, 18, 14);
+    const upperArmGeo = taperedLimbGeometry(0.112, 0.088, 0.46, 14);
+    const elbowGeo = new THREE.SphereGeometry(0.09, 16, 12);
+    const forearmGeo = taperedLimbGeometry(0.088, 0.068, 0.41, 14);
+    const cuffGeo = new THREE.TorusGeometry(0.072, 0.024, 8, 16);
+    const gloveGeo = new THREE.SphereGeometry(0.102, 18, 14);
+    const thumbGeo = new THREE.SphereGeometry(0.05, 12, 10);
+    const shaftGeo = new THREE.CylinderGeometry(0.016, 0.021, 1.15, 10);
+    const gripGeo = taperedLimbGeometry(0.03, 0.026, 0.17, 10);
+    const basketGeo = new THREE.TorusGeometry(0.062, 0.013, 6, 16);
+    const basketDiscGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.012, 16);
+    const poleStrapGeo = new THREE.TorusGeometry(0.04, 0.01, 6, 10);
     const arms: THREE.Group[] = [];
     const forearms: THREE.Group[] = [];
     for (const side of [-1, 1]) {
       const arm = new THREE.Group();
-      arm.position.set(side * 0.48, 0.08, 0.12);
+      arm.position.set(side * 0.455, 0.08, 0.1);
       arm.rotation.z = side * 0.28;
       torso.add(arm);
-      add(arm, new THREE.IcosahedronGeometry(0.115, 0), jacketMat, 0, 0, 0);
-      add(arm, armUpperGeo, jacketMat, 0, -0.23, 0, 0.45, 0, 0);
+      const shoulder = add(arm, shoulderGeo, jacketMat, 0, 0, 0);
+      shoulder.scale.set(1.06, 0.8, 1);
+      add(arm, upperArmGeo, jacketMat, 0, 0, 0, 0.42, 0, 0);
+      const elbow = { y: -0.46 * Math.cos(0.42), z: 0.46 * Math.sin(0.42) };
+      add(arm, elbowGeo, jacketMat, 0, elbow.y, elbow.z);
       const forearm = new THREE.Group();
-      forearm.position.set(0, -0.46, 0.04);
+      forearm.position.set(0, elbow.y, elbow.z);
       forearm.rotation.x = -0.75;
       arm.add(forearm);
-      add(forearm, armLowerGeo, jacketMat, 0, -0.23, 0);
-      add(forearm, cuffGeo, trimMat, 0, -0.43, 0);
-      const glove = add(forearm, gloveGeo, gloveMat, 0, -0.52, 0);
-      glove.scale.set(0.85, 0.75, 1);
+      add(forearm, forearmGeo, jacketMat, 0, 0, 0);
+      add(forearm, cuffGeo, trimMat, 0, -0.33, 0, Math.PI / 2, 0, 0);
+      const glove = add(forearm, gloveGeo, gloveMat, 0, -0.43, 0.015);
+      glove.scale.set(0.86, 0.92, 1.18);
+      const thumb = add(forearm, thumbGeo, gloveMat, side * -0.07, -0.4, 0.075, 0.4, 0, 0);
+      thumb.scale.set(0.72, 0.85, 1.05);
       const pole = new THREE.Group();
-      pole.position.set(0, -0.62, 0.06);
+      pole.position.set(0, -0.53, 0.05);
       pole.rotation.x = 1.15;
       forearm.add(pole);
       add(pole, shaftGeo, poleMat, 0, 0, 0);
-      add(pole, gripGeo, gripMat, 0, 0.5, 0);
-      add(pole, basketGeo, gripMat, 0, -0.4, 0);
-      // 雪杖腕带环：握把下方小环。
-      add(pole, strapGeo, trimMat, 0.045, 0.44, 0, Math.PI / 2, 0, 0);
+      add(pole, gripGeo, gripMat, 0, 0.56, 0);
+      add(pole, basketGeo, gripMat, 0, -0.4, 0, Math.PI / 2, 0, 0);
+      add(pole, basketDiscGeo, gripMat, 0, -0.4, 0);
+      add(pole, poleStrapGeo, trimMat, 0.042, 0.41, 0, Math.PI / 2, 0, 0);
       arms.push(arm);
       forearms.push(forearm);
     }
@@ -3674,7 +4199,8 @@ export class Renderer {
     const scale = 0.55 + 0.45 * factor;
     this.blobShadow.scale.set(0.95 * scale, 1, 1.55 * scale);
     const material = this.blobShadow.material as THREE.MeshBasicMaterial;
-    material.opacity = this.profile.blobShadowOpacity * factor;
+    // 径向渐变中心实、边缘虚：略提高不透明度以保持与旧硬边阴影相当的落地感。
+    material.opacity = Math.min(0.7, this.profile.blobShadowOpacity * 1.2 * factor);
   }
 
   private updateCamera(state: SkiState, dt: number): void {

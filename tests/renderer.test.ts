@@ -12,6 +12,9 @@ import {
   RAMP_SKIRT,
   RAMP_WIDTH,
   RIDGE_SPECS,
+  SKIER_MATERIAL_SPECS,
+  SKI_TAIL_Z,
+  SKI_TIP_Z,
   SPRAY_FRAGMENT_SHADER,
   TERRAIN_GROOMED_BAND_FREQ,
   TERRAIN_HEIGHT_OCTAVES,
@@ -23,9 +26,12 @@ import {
   cameraDipForAirTime,
   cameraRollTarget,
   cloudPuffSpecs,
+  createBootGeometry,
+  createSkiGeometry,
   createTerrainHeightField,
   createTerrainNormalTexture,
   createTerrainRoughnessTexture,
+  createTorsoGeometry,
   deterministicReplayPoses,
   landingCompressionForTimer,
   landingEffectSpec,
@@ -54,9 +60,11 @@ import {
   ridgeRowLayout,
   rockSnowCoverage,
   rockVariantIndex,
+  roundedPanelGeometry,
   sceneryExtraSpecs,
   skiBindingSpec,
   skiBoardLayout,
+  skiSectionAt,
   skiTipLayout,
   snowCapTintHex,
   snowStreakAngle,
@@ -68,6 +76,7 @@ import {
   sprayTailSide,
   sprayVisual,
   sunOffsetForWeather,
+  taperedLimbGeometry,
   terrainColorFactors,
   terrainGrainHeight,
   terrainGroomedBand,
@@ -77,6 +86,7 @@ import {
   terrainSastrugiHeight,
   terrainTextureFilter,
   tileValueNoise,
+  torsoRadiusAt,
   trailCapacityFor,
   trailSamplesForStep,
   trailVisibilityForEdge,
@@ -194,6 +204,111 @@ test("滑雪者细节：四段弧形板头单调上翘收窄，固定器趾/跟�
   assert.ok(binding.toeZ > binding.heelZ, "固定器趾部应在跟部前方");
   assert.ok(binding.plateY > 0 && binding.leverY > binding.plateY);
   assert.ok(Number.isFinite(binding.toeZ + binding.heelZ + binding.plateY + binding.leverY));
+});
+
+test("滑雪者造型（参考 pinecrest-plow）：雪板平滑放样，侧切/连续上翘且法线与涂装有效", () => {
+  const waist = skiSectionAt(0.02);
+  const shoulder = skiSectionAt(0.66);
+  const tail = skiSectionAt(-0.7);
+  assert.ok(waist.halfWidth < shoulder.halfWidth, "板腰应比板头过渡段窄（侧切）");
+  assert.ok(waist.halfWidth < tail.halfWidth, "板腰应比板尾段窄（侧切）");
+
+  // 板头从 SKI_TIP_LIFT_START 起连续单调上翘，板尾端微翘。
+  let previousLift = -1;
+  for (let z = 0.86; z <= SKI_TIP_Z + 1e-9; z += 0.04) {
+    const lift = skiSectionAt(Math.min(z, SKI_TIP_Z)).lift;
+    assert.ok(lift >= previousLift - 1e-9, `板头高度应单调上翘（z=${z.toFixed(2)}）`);
+    previousLift = lift;
+  }
+  assert.ok(skiSectionAt(SKI_TIP_Z).lift > 0.3, "板头末端应有明显上翘");
+  assert.ok(skiSectionAt(SKI_TAIL_Z).lift > 0 && skiSectionAt(SKI_TAIL_Z).lift < 0.1, "板尾端应略上翘");
+  // 相邻截面参数连续，不出现分段突跳。
+  let previous = skiSectionAt(SKI_TAIL_Z);
+  for (let z = SKI_TAIL_Z + 0.05; z <= SKI_TIP_Z + 1e-9; z += 0.05) {
+    const current = skiSectionAt(z);
+    assert.ok(Math.abs(current.halfWidth - previous.halfWidth) < 0.09, "板宽沿长度应连续变化");
+    assert.ok(Math.abs(current.lift - previous.lift) < 0.12, "板头上翘应连续");
+    assert.ok(current.thickness > 0.01);
+    previous = current;
+  }
+
+  const geo = createSkiGeometry();
+  const pos = geo.getAttribute("position");
+  const color = geo.getAttribute("color");
+  const normal = geo.getAttribute("normal");
+  assert.ok(pos.count > 400, "单一平滑雪板应有足够截面细分");
+  assert.ok(geo.index && geo.index.count > 1000);
+  assert.ok(color && color.count === pos.count, "雪板应有顶点色涂装");
+  assert.ok(normal && normal.count === pos.count);
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let maxY = -Infinity;
+  let maxColorSpread = 0;
+  let nonUnitNormals = 0;
+  for (let i = 0; i < pos.count; i++) {
+    minZ = Math.min(minZ, pos.getZ(i));
+    maxZ = Math.max(maxZ, pos.getZ(i));
+    maxY = Math.max(maxY, pos.getY(i));
+    const len = Math.hypot(normal.getX(i), normal.getY(i), normal.getZ(i));
+    if (!Number.isFinite(len) || Math.abs(len - 1) > 0.05) nonUnitNormals++;
+    maxColorSpread = Math.max(maxColorSpread, Math.abs(color.getX(i) - color.getY(i)));
+  }
+  assert.equal(nonUnitNormals, 0, "顶点法线应全部归一");
+  assert.ok(Math.abs(minZ - SKI_TAIL_Z) < 1e-4 && Math.abs(maxZ - SKI_TIP_Z) < 1e-4, "雪板长度应覆盖原布局区间");
+  assert.ok(maxY > 0.4, "雪板上翘板头应抬升超过 0.4 m");
+  assert.ok(maxColorSpread > 0.2, "顶点色应包含撞色条与深色板面");
+});
+
+test("滑雪者造型（参考 pinecrest-plow）：旋转体/倒角几何平滑且材质具备 PBR 对比", () => {
+  // 躯干旋转体：下摆与领口收窄、胸口最宽。
+  assert.ok(torsoRadiusAt(0.14) > torsoRadiusAt(-0.47), "胸口应比下摆宽");
+  assert.ok(torsoRadiusAt(0.14) > torsoRadiusAt(0.475), "肩颈应收窄");
+  const torso = createTorsoGeometry();
+  torso.computeBoundingBox();
+  const tb = torso.boundingBox;
+  assert.ok(tb && Math.abs(tb.max.x - tb.min.x - 0.746) < 0.03, "躯干横向宽度应来自旋转体剖面");
+  assert.ok(tb && tb.max.z > 0.24 && tb.max.z < 0.28, "躯干 z 向压扁为椭圆截面");
+
+  // 肢体：自关节向下延伸，两端收口，法线全部归一。
+  const limb = taperedLimbGeometry(0.12, 0.08, 0.5, 14);
+  limb.computeBoundingBox();
+  const lb = limb.boundingBox;
+  assert.ok(lb && Math.abs(lb.max.y) < 1e-6 && Math.abs(lb.min.y + 0.5) < 1e-6, "肢体应自 y=0 延伸至 y=-length");
+  const limbNormal = limb.getAttribute("normal");
+  for (let i = 0; i < limbNormal.count; i += 7) {
+    const len = Math.hypot(limbNormal.getX(i), limbNormal.getY(i), limbNormal.getZ(i));
+    assert.ok(Math.abs(len - 1) < 0.08, "旋转体法线应归一");
+  }
+
+  // 圆角面板与雪靴：倒角挤出后包围盒与尺寸匹配，平滑法线有效。
+  const panel = roundedPanelGeometry(0.4, 0.3, 0.16, 0.06, 0.02);
+  panel.computeBoundingBox();
+  const pb = panel.boundingBox;
+  assert.ok(pb && Math.abs(pb.max.x - pb.min.x - 0.4) < 0.01 && Math.abs(pb.max.z - pb.min.z - 0.16) < 0.02);
+  const boot = createBootGeometry();
+  boot.computeBoundingBox();
+  const bb = boot.boundingBox;
+  assert.ok(bb && bb.max.z > 0.2 && bb.min.z < -0.18, "雪靴应有鞋头到鞋跟的完整长度");
+  assert.ok(bb && bb.max.y > 0.4, "雪靴应有高帮鞋舌");
+  const bootNormal = boot.getAttribute("normal");
+  let badNormals = 0;
+  for (let i = 0; i < bootNormal.count; i++) {
+    const len = Math.hypot(bootNormal.getX(i), bootNormal.getY(i), bootNormal.getZ(i));
+    if (!Number.isFinite(len) || Math.abs(len - 1) > 0.05) badNormals++;
+  }
+  assert.equal(badNormals, 0, "雪靴倒角面法线应全部归一");
+
+  // PBR 材质对比：织物哑光 + 绒面、头盔清漆、镜片低粗糙高反光、雪杖金属。
+  const specs = Object.values(SKIER_MATERIAL_SPECS);
+  assert.ok(specs.every((spec) => spec.roughness >= 0 && spec.roughness <= 1 && spec.metalness >= 0 && spec.metalness <= 1));
+  assert.ok(SKIER_MATERIAL_SPECS.jacket.roughness >= 0.55 && SKIER_MATERIAL_SPECS.pants.roughness >= 0.6, "织物应为哑光");
+  assert.ok(SKIER_MATERIAL_SPECS.jacket.sheen === true, "织物应启用绒面高光");
+  assert.ok(SKIER_MATERIAL_SPECS.helmet.clearcoat >= 0.6, "头盔应有清漆层");
+  assert.ok(SKIER_MATERIAL_SPECS.goggleLens.roughness <= 0.1 && SKIER_MATERIAL_SPECS.goggleLens.clearcoat >= 0.8, "镜片应低粗糙高反光");
+  assert.ok(SKIER_MATERIAL_SPECS.pole.metalness >= 0.6, "雪杖应为金属材质");
+  assert.equal(SKIER_MATERIAL_SPECS.ski.vertexColors, true, "雪板应启用顶点色涂装");
+  const roughnessSpread = Math.max(...specs.map((s) => s.roughness)) - Math.min(...specs.map((s) => s.roughness));
+  assert.ok(roughnessSpread > 0.5, "整套骑手材质应有明显粗糙度对比");
 });
 
 test("滑雪者姿态细化：起跳收腿、落地膝缓冲、转弯雪杖自然摆动", () => {
