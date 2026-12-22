@@ -52,6 +52,32 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
+/** 森林分区（专家意见2 三-2）：雪道边缘、近侧密集松树群、中景森林带、远景山脚轮廓。 */
+export type TreeZone = "edge" | "near" | "mid" | "far";
+
+/** 各分区树木数量：合计 360 棵（专家意见2 三-2 建议逐步提高到 300–400 棵）。 */
+export const TREE_ZONE_COUNTS: Readonly<Record<TreeZone, number>> = {
+  edge: 22,
+  near: 96,
+  mid: 150,
+  far: 92,
+};
+
+/** 分区边界：到雪道边缘的距离（米）；近景阈值与渲染侧 NEAR_TREE_DISTANCE 对齐。 */
+export const TREE_NEAR_DISTANCE = 14;
+export const TREE_MID_DISTANCE = 45;
+
+/** 纯函数：按到雪道边缘的距离划分森林分区（雪道内为 edge）。 */
+export function treeZoneFor(tree: { x: number; z: number }): TreeZone {
+  const x = Number.isFinite(tree.x) ? tree.x : 0;
+  const z = Number.isFinite(tree.z) ? tree.z : 0;
+  const distance = Math.abs(x) - corridorHalfWidth(z);
+  if (distance < 0) return "edge";
+  if (distance <= TREE_NEAR_DISTANCE) return "near";
+  if (distance <= TREE_MID_DISTANCE) return "mid";
+  return "far";
+}
+
 export function generateWorld(seed: number): World {
   const rng = mulberry32(seed);
 
@@ -89,27 +115,63 @@ export function generateWorld(seed: number): World {
     rocks.push({ x, y: heightAt(x, z), z, radius, scale, rot, tone, variant });
   }
 
-  // 森林带：先在雪道两侧生成 28 个群落中心，再让大部分树围绕群落聚集，形成疏密有致的森林带。
+  // 森林（专家意见2 三-2）：按分区生成，避免平均撒点。
+  // 中景群落中心 34 个，形成连续但不完全封闭的森林带。
   const clusters: { x: number; z: number; side: number }[] = [];
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < 34; i++) {
     const cz = -20 + rng() * 895;
     const chw = corridorHalfWidth(cz);
     const cside = rng() < 0.5 ? -1 : 1;
-    const cx = cside * (chw + 6 + rng() * 34);
+    const cx = cside * (chw + 8 + rng() * 34);
     clusters.push({ x: cx, z: cz, side: cside });
+  }
+  // 近侧松树群中心 16 个，紧贴雪道外侧 4–10 m。
+  const nearClusters: { x: number; z: number; side: number }[] = [];
+  for (let i = 0; i < 16; i++) {
+    const cz = 95 + rng() * 710;
+    const chw = corridorHalfWidth(cz);
+    const cside = rng() < 0.5 ? -1 : 1;
+    nearClusters.push({ x: cside * (chw + 4 + rng() * 6), z: cz, side: cside });
   }
 
   const trees: Tree[] = [];
-  for (let i = 0; i < 190; i++) {
-    const nearEdge = i < 22;
-    const clustered = !nearEdge && rng() < 0.82;
-    let z = nearEdge ? 95 + rng() * 710 : -25 + rng() * 905;
+  const pushTree = (x: number, z: number, avoidRamp: boolean): void => {
+    if (avoidRamp && ramps.some((r) => Math.hypot(r.x - x, r.z - z) < r.radius + 10)) return;
+    // 近景（距雪道 ≤14 m）树保持更大轮廓（1.15–2.05 倍），中远景树 0.8–1.95 倍；碰撞几何与渲染共用同一 scale。
+    const nearCorridor = Math.abs(x) - corridorHalfWidth(z) <= TREE_NEAR_DISTANCE;
+    const scale = nearCorridor ? 1.15 + rng() * 0.9 : 0.8 + rng() * 1.15;
+    const tone = rng();
+    const variant = Math.floor(rng() * 5);
+    trees.push({ x, y: heightAt(x, z), z, scale, tone, variant });
+  };
+
+  // 1) 雪道边缘：保留原有 22 棵（位于雪道内侧边缘），作为近景障碍与刻滑参照。
+  for (let i = 0; i < TREE_ZONE_COUNTS.edge; i++) {
+    const z = 95 + rng() * 710;
+    const side = rng() < 0.5 ? -1 : 1;
+    const hw = corridorHalfWidth(z);
+    pushTree(side * hw * (0.86 + rng() * 0.09), z, true);
+  }
+
+  // 2) 近侧密集松树群：围绕 16 个近景群落中心，全部落在距雪道 2.8–14 m 的近景带内。
+  for (let i = 0; i < TREE_ZONE_COUNTS.near; i++) {
+    const cluster = nearClusters[Math.floor(rng() * nearClusters.length)];
+    const z = Math.max(95, Math.min(805, cluster.z + (rng() - 0.5) * 18));
+    const hw = corridorHalfWidth(z);
+    let x = cluster.x + (rng() - 0.5) * 8;
+    const distance = Math.abs(x) - hw;
+    if (distance < 2.8) x = cluster.side * (hw + 2.8 + rng() * 6);
+    else if (distance > TREE_NEAR_DISTANCE) x = cluster.side * (hw + 2.8 + rng() * 11);
+    pushTree(x, z, true);
+  }
+
+  // 3) 中景森林带：82% 围绕群落中心聚集，其余散点；连续但不完全封闭。
+  for (let i = 0; i < TREE_ZONE_COUNTS.mid; i++) {
+    const clustered = rng() < 0.82;
+    let z = -25 + rng() * 905;
     let side = rng() < 0.5 ? -1 : 1;
     let x: number;
-    if (nearEdge) {
-      const hw = corridorHalfWidth(z);
-      x = side * hw * (0.86 + rng() * 0.09);
-    } else if (clustered) {
+    if (clustered) {
       const cluster = clusters[Math.floor(rng() * clusters.length)];
       z = Math.max(-25, Math.min(880, cluster.z + (rng() - 0.5) * 26));
       side = cluster.side;
@@ -120,13 +182,16 @@ export function generateWorld(seed: number): World {
       const hw = corridorHalfWidth(z);
       x = side * (hw + 2.8 + rng() * 44);
     }
-    // 近景（距雪道 ≤14 m）树保持更大轮廓（1.15–2.05 倍），中远景树 0.8–1.95 倍；碰撞几何与渲染共用同一 scale。
-    const nearCorridor = Math.abs(x) - corridorHalfWidth(z) <= 14;
-    const scale = nearCorridor ? 1.15 + rng() * 0.9 : 0.8 + rng() * 1.15;
-    const tone = rng();
-    const variant = Math.floor(rng() * 5);
-    if (nearEdge && ramps.some((r) => Math.hypot(r.x - x, r.z - z) < r.radius + 10)) continue;
-    trees.push({ x, y: heightAt(x, z), z, scale, tone, variant });
+    pushTree(x, z, true);
+  }
+
+  // 4) 远景山脚轮廓：远离雪道（>45 m），由渲染侧 LOD 合并为单层低细节轮廓，填补山脚。
+  for (let i = 0; i < TREE_ZONE_COUNTS.far; i++) {
+    const z = -25 + rng() * 905;
+    const side = rng() < 0.5 ? -1 : 1;
+    const hw = corridorHalfWidth(z);
+    const x = side * (hw + TREE_MID_DISTANCE + 2 + rng() * 68);
+    pushTree(x, z, false);
   }
 
   return { seed, trees, rocks, ramps };

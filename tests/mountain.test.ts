@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { generateWorld, mulberry32 } from "../src/world/mountain.ts";
+import {
+  TREE_MID_DISTANCE,
+  TREE_NEAR_DISTANCE,
+  TREE_ZONE_COUNTS,
+  generateWorld,
+  mulberry32,
+  treeZoneFor,
+} from "../src/world/mountain.ts";
 import { corridorHalfWidth, heightAt } from "../src/sim/heightfield.ts";
 import { createSkiState, horizontalSpeed, stepSki } from "../src/sim/ski.ts";
 import { FIXED_DT } from "../src/config.ts";
@@ -46,6 +53,45 @@ test("树木岩石碰撞会阻挡并减速", () => {
   assert.ok(state.z < 25.5, `碰撞后不应穿过岩石，实际 z=${state.z}`);
   assert.ok(horizontalSpeed(state) < 9);
   assert.ok(Number.isFinite(state.x + state.z));
+});
+
+test("森林分区密度：总数 300–400、近侧最密、远景填补山脚（专家意见2 三-2）", () => {
+  const world = generateWorld(20261219);
+  const total = TREE_ZONE_COUNTS.edge + TREE_ZONE_COUNTS.near + TREE_ZONE_COUNTS.mid + TREE_ZONE_COUNTS.far;
+  assert.equal(total, 360);
+  assert.ok(world.trees.length >= 300 && world.trees.length <= 400, `树木总数应在 300–400，实际 ${world.trees.length}`);
+  assert.ok(world.trees.length > 190, "应多于旧实现的 190 棵");
+
+  const zones = { edge: 0, near: 0, mid: 0, far: 0 };
+  for (const tree of world.trees) zones[treeZoneFor(tree)] += 1;
+  assert.ok(zones.edge >= 10, `雪道边缘树应保留，实际 ${zones.edge}`);
+  assert.ok(zones.near >= 60, `近侧应形成密集松树群，实际 ${zones.near}`);
+  assert.ok(zones.mid >= 80, `中景应形成森林带，实际 ${zones.mid}`);
+  assert.ok(zones.far >= 60, `远景应填补山脚，实际 ${zones.far}`);
+
+  // 雪道外侧不得出现紧贴雪道中线的树；近景树轮廓更大。
+  for (const tree of world.trees) {
+    const distance = Math.abs(tree.x) - corridorHalfWidth(tree.z);
+    if (treeZoneFor(tree) !== "edge") {
+      assert.ok(distance >= 2.8 - 1e-9, `雪道外侧树应距雪道 ≥2.8 m，实际 ${distance}`);
+    } else {
+      assert.ok(distance < 0 && Math.abs(tree.x) >= corridorHalfWidth(tree.z) * 0.86 - 1e-9);
+    }
+    if (distance <= TREE_NEAR_DISTANCE) assert.ok(tree.scale >= 1.15 - 1e-9, "近景树应有更大轮廓");
+    if (distance > TREE_MID_DISTANCE) assert.ok(tree.scale <= 1.95 + 1e-9);
+  }
+
+  // 分区密度差异明显（避免平均撒点）：近景带单位面积树木数应远高于远景带。
+  const nearArea = 2 * (TREE_NEAR_DISTANCE - 2.8) * 710;
+  const farArea = 2 * 70 * 905;
+  const nearDensity = zones.near / nearArea;
+  const farDensity = zones.far / farArea;
+  assert.ok(nearDensity > farDensity * 2, `近景密度应明显高于远景：${nearDensity} vs ${farDensity}`);
+
+  // 分区函数本身：雪道内为 edge，边界夹取安全。
+  assert.equal(treeZoneFor({ x: 0, z: 300 }), "edge");
+  assert.equal(treeZoneFor({ x: Number.NaN, z: Number.NaN }), "edge");
+  assert.equal(JSON.stringify(generateWorld(20261219)), JSON.stringify(world), "同种子应完全一致");
 });
 
 test("mulberry32 确定且范围在 [0,1)", () => {
