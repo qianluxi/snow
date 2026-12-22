@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import {
   NEAR_TREE_DISTANCE,
+  SPRAY_FRAGMENT_SHADER,
   TERRAIN_GROOMED_BAND_FREQ,
   TERRAIN_HEIGHT_OCTAVES,
   TERRAIN_STEP,
@@ -313,6 +315,33 @@ test("顶点色压雪带限：波长 ≥ 4×顶点间距，高频条纹交给法
   }
   // 法线贴图仍保留高频压雪条纹（每张贴图 40 个周期），承担近景细节。
   assert.notEqual(terrainGroomedHeight(1, 10, 64), terrainGroomedHeight(2, 10, 64));
+});
+
+test("喷雪 Shader：smoothstep 边界升序，不依赖 edge0>edge1 的未定义行为（专家意见2 P1）", () => {
+  const edges = (source: string): [number, number][] =>
+    [...source.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g)].map((match) => [
+      Number(match[1]),
+      Number(match[2]),
+    ]);
+
+  const spray = edges(SPRAY_FRAGMENT_SHADER);
+  assert.ok(spray.length >= 1, "喷雪片元着色器应包含 smoothstep 羽化");
+  for (const [edge0, edge1] of spray) {
+    assert.ok(edge0 < edge1, `smoothstep 边界应升序，实际 ${edge0} >= ${edge1}`);
+  }
+  assert.ok(
+    SPRAY_FRAGMENT_SHADER.includes("(1.0 - smoothstep(0.08, 0.5, length(pc))) * vOpacity"),
+    "喷雪透明度应使用升序边界并取反",
+  );
+  assert.ok(!/smoothstep\(\s*0\.5\s*,\s*0\.08\s*,/.test(SPRAY_FRAGMENT_SHADER), "不应保留逆向边界写法");
+
+  // 全文件静态扫描：任何着色器都不允许 edge0 >= edge1 的 smoothstep。
+  const source = readFileSync(new URL("../src/view/renderer.ts", import.meta.url), "utf8");
+  const all = edges(source);
+  assert.ok(all.length >= 5, `应扫描到全部 smoothstep 调用，实际 ${all.length}`);
+  for (const [edge0, edge1] of all) {
+    assert.ok(edge0 < edge1, `renderer.ts 中存在逆向 smoothstep：${edge0} >= ${edge1}`);
+  }
 });
 
 test("滑痕实例池容量：由速度上限/间距/寿命/双板数推导（专家意见2 P1 容量）", () => {

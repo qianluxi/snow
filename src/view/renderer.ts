@@ -150,6 +150,24 @@ interface SprayParticle {
 }
 
 /**
+ * 喷雪片元着色器（专家意见2 P1 跨 GPU 兼容）。
+ * smoothstep 边界按升序书写：GLSL 规范不保证 edge0 >= edge1 时的结果，
+ * 旧写法把两个边界写成降序（0.5 → 0.08），依赖驱动行为；
+ * 现改为 1.0 - smoothstep(0.08, 0.5, x)。
+ */
+export const SPRAY_FRAGMENT_SHADER = `
+  uniform vec3 uColor;
+  varying float vOpacity;
+  void main() {
+    vec2 pc = gl_PointCoord - 0.5;
+    // 柔和雪粉：中心亮、边缘羽化，随寿命衰减，不再是硬边圆点。
+    float alpha = (1.0 - smoothstep(0.08, 0.5, length(pc))) * vOpacity;
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(uColor, alpha);
+  }
+`;
+
+/**
  * 纯函数：喷雪粒子视觉参数——随寿命衰减缩小并变淡，形成雪粉而非固定大小白点。
  * scale 用于区分雪雾（大团）、后喷（中）、刻滑扇形（细粉），夹取到 0.4–2。
  */
@@ -1661,17 +1679,7 @@ export class Renderer {
           gl_PointSize = aSize * uScale / max(1.0, -mv.z);
         }
       `,
-      fragmentShader: `
-        uniform vec3 uColor;
-        varying float vOpacity;
-        void main() {
-          vec2 pc = gl_PointCoord - 0.5;
-          // 柔和雪粉：中心亮、边缘羽化，随寿命衰减，不再是硬边圆点。
-          float alpha = smoothstep(0.5, 0.08, length(pc)) * vOpacity;
-          if (alpha < 0.01) discard;
-          gl_FragColor = vec4(uColor, alpha);
-        }
-      `,
+      fragmentShader: SPRAY_FRAGMENT_SHADER,
       transparent: true,
       depthWrite: false,
     });
