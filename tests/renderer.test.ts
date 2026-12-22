@@ -30,6 +30,7 @@ import {
   TERRAIN_STEP,
   TRAIL_CAPACITY,
   TREE_VARIANTS,
+  backdropWeatherHaze,
   buildOutdoorEnvironmentScene,
   cameraDipForAirTime,
   cameraRollTarget,
@@ -1397,6 +1398,19 @@ test("背景纵向锚定：视差 y 接近 1，山体前坡行展开到山脚避
     }
     assert.ok(lowestBody < 0, `z=${spec.z} 前坡最低行应落到 0 m 以下，实际 ${lowestBody.toFixed(2)}`);
   }
+});
+
+test("背景天气能见度：晴天无衰减、阴天薄雾、暴雪远山融入雾色（专家意见3 七）", () => {
+  assert.equal(backdropWeatherHaze(0.18, 900), 0, "晴天云量 0.18 时背景不衰减");
+  const flurries = backdropWeatherHaze(0.5, 600);
+  const stormNear = backdropWeatherHaze(0.88, 520);
+  const stormFar = backdropWeatherHaze(0.88, 900);
+  assert.ok(flurries > 0 && flurries < 0.4, `少量飘雪应为薄雾，实际 ${flurries}`);
+  assert.ok(stormNear > 0.5 && stormNear < 0.8, `暴雪近层应明显雾化但保留轮廓，实际 ${stormNear}`);
+  assert.ok(stormFar > stormNear && stormFar <= 0.92, "暴雪远山衰减应更强且有上限");
+  assert.ok(backdropWeatherHaze(0.88, 1400) >= backdropWeatherHaze(0.88, 600), "越远衰减越强");
+  assert.equal(backdropWeatherHaze(Number.NaN, Number.NaN), 0, "非有限输入安全回落");
+  assert.ok(backdropWeatherHaze(5, 2000) <= 0.92, "云量超界夹取");
 });
 
 test("远景山体剖面：多峰确定性、峰谷差明显且随峰数/层高变化", () => {

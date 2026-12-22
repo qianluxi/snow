@@ -365,6 +365,19 @@ export interface RidgeAerialPerspective {
 }
 
 /** 纯函数：山体空气透视参数（专家意见 #1：越远颜色越浅、对比度越低）。layerIndex 0=近 1=中 2=远。 */
+/**
+ * 纯函数：背景山体/远山随天气的能见度衰减（专家意见3 七：阴天薄雾、暴雪冷色短能见度）。
+ * cloudCover 0.18=晴天无衰减；0.5=少量飘雪薄雾；0.88=暴雪时近层约 0.62、远山约 0.9 融入雾色。
+ * 只影响背景美术顶点色，不改地形/物理高度；非有限输入安全回落。
+ */
+export function backdropWeatherHaze(cloudCover: number, distance: number): number {
+  const cover = clamp(Number.isFinite(cloudCover) ? cloudCover : 0, 0, 1);
+  const d = Math.max(0, Number.isFinite(distance) ? distance : 0);
+  const overcast = clamp((cover - 0.18) / 0.7, 0, 1);
+  const farFactor = clamp((d - 180) / 700, 0, 1);
+  return clamp(overcast * (0.35 + 0.55 * farFactor), 0, 0.92);
+}
+
 export function ridgeAerialPerspective(layerIndex: number): RidgeAerialPerspective {
   const order = clamp(Number.isFinite(layerIndex) ? layerIndex : 0, 0, 2);
   return {
@@ -3622,6 +3635,7 @@ export class Renderer {
     const litColor = new THREE.Color();
     const shadeColor = new THREE.Color();
     const color = new THREE.Color();
+    const weatherHaze = backdropWeatherHaze(tokens.cloudCover, 900);
     for (let i = 0; i < position.count; i++) {
       const x = position.getX(i);
       const y = position.getY(i);
@@ -3639,6 +3653,7 @@ export class Renderer {
       const depthHaze = clamp((z - DISTANT_RANGE.minZ) / (DISTANT_RANGE.maxZ - DISTANT_RANGE.minZ), 0, 1);
       const haze = clamp(0.05 + depthHaze * 0.08 + (1 - shade.altitude) * 0.1 + (y < 20 ? (20 - y) / 200 : 0), 0, 0.3);
       color.lerp(fog, haze);
+      if (weatherHaze > 0) color.lerp(fog, weatherHaze);
       colorAttr.setXYZ(i, color.r, color.g, color.b);
     }
     colorAttr.needsUpdate = true;
@@ -3695,6 +3710,8 @@ export class Renderer {
     const skirt = fog.clone().lerp(horizon, 0.82);
     // 高海拔山体积雪（远景雪面被大气压淡时向地平线轻混）。
     const bodySnow = new THREE.Color(STYLE.ridgeSnowCrest).lerp(horizon, 0.18 + perspective.haze * 0.4);
+    // 阴天/暴雪能见度衰减：整层向雾色融合（晴天天云覆盖 0.18 → 衰减为 0，保持现状观感）。
+    const weatherHaze = backdropWeatherHaze(tokens.cloudCover, spec.z);
     const crestRow = Math.max(0, layout.findIndex((row) => row.role === "crest"));
     const color = new THREE.Color();
     for (let c = 0; c < columns; c++) {
@@ -3731,6 +3748,7 @@ export class Renderer {
           color.lerp(bodySnow, 0.1 + high * 0.12 + (0.18 + high * 0.22) * snow * (1 - rockMix * 0.65));
           color.lerp(crest, 0.08 + high * 0.1);
         }
+        if (weatherHaze > 0) color.lerp(fog, weatherHaze);
         colorAttr.setXYZ(baseIndex + r, color.r, color.g, color.b);
       }
     }
