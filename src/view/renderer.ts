@@ -15,6 +15,7 @@ import {
   type QualityTier,
 } from "../quality.ts";
 import { corridorHalfWidth, heightAt, normalAt } from "../sim/heightfield.ts";
+import { MAX_SPEED } from "../config.ts";
 import type { SkiState } from "../sim/ski.ts";
 import {
   ENV_MAP_INTENSITY,
@@ -69,7 +70,24 @@ const RIDGE_SEGMENTS = 64;
 const RIDGE_HALF_WIDTH = 900;
 const RIDGE_BOTTOM_Y = -160;
 
-const TRAIL_CAPACITY = 512;
+/** 双板滑痕：每个采样点生成左右两条实例。 */
+const TRAIL_SKI_COUNT = 2;
+
+/**
+ * 纯函数：滑痕实例池容量（专家意见2 P1 容量问题）。
+ * 由速度上限、采样间距、生命周期与双板数量共同推导：
+ * ceil(maxSpeed × lifetime / spacing) × skiCount，再向上取整到 64 的倍数留出余量。
+ * 旧实现固定 512 个实例，最大速度 44 m/s 下 10 s 双轨需要约 1174 个实例。
+ */
+export function trailCapacityFor(maxSpeed: number, spacing: number, lifetime: number, skiCount: number): number {
+  const speed = Number.isFinite(maxSpeed) && maxSpeed > 0 ? maxSpeed : 0;
+  const step = Number.isFinite(spacing) && spacing > 0 ? spacing : TRAIL_SPACING;
+  const life = Number.isFinite(lifetime) && lifetime > 0 ? lifetime : TRAIL_LIFETIME;
+  const skis = Number.isFinite(skiCount) && skiCount >= 1 ? Math.floor(skiCount) : TRAIL_SKI_COUNT;
+  const needed = Math.ceil((speed * life) / step) * skis;
+  return Math.max(64, Math.ceil(needed / 64) * 64);
+}
+
 const TRAIL_SPACING = 0.75;
 const TRAIL_LENGTH = 0.95;
 const TRAIL_LIFETIME = 10;
@@ -77,6 +95,9 @@ const TRAIL_FADE_TIME = 2;
 const TRAIL_OFFSET = 0.3;
 /** 单帧位移超过该阈值视为瞬移/重置，不跨帧连线（米）。 */
 const TRAIL_MAX_STEP = 6;
+
+/** 滑痕实例池容量：由 MAX_SPEED / 间距 / 寿命 / 双板数推导（专家意见2 P1）。 */
+export const TRAIL_CAPACITY = trailCapacityFor(MAX_SPEED, TRAIL_SPACING, TRAIL_LIFETIME, TRAIL_SKI_COUNT);
 
 const SPRAY_CAPACITY = 256;
 const SPRAY_GRAVITY = 6;

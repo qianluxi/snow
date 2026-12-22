@@ -6,6 +6,7 @@ import {
   TERRAIN_GROOMED_BAND_FREQ,
   TERRAIN_HEIGHT_OCTAVES,
   TERRAIN_STEP,
+  TRAIL_CAPACITY,
   TREE_VARIANTS,
   cameraDipForAirTime,
   cameraRollTarget,
@@ -52,6 +53,7 @@ import {
   terrainSastrugiHeight,
   terrainTextureFilter,
   tileValueNoise,
+  trailCapacityFor,
   trailSamplesForStep,
   trailVisibilityForEdge,
   trailWidthForEdge,
@@ -61,6 +63,7 @@ import {
 } from "../src/view/renderer.ts";
 import { ENV_LIGHT_TOKENS, LOW_LIGHT_TOKENS, SKY_PRESETS, STYLE, isWeatherPreset } from "../src/style.ts";
 import { generateWorld, mulberry32 } from "../src/world/mountain.ts";
+import { MAX_SPEED } from "../src/config.ts";
 import { formatStartSummary, meterVisual } from "../src/ui/hud.ts";
 import type { SaveData } from "../src/persistence.ts";
 
@@ -310,6 +313,23 @@ test("顶点色压雪带限：波长 ≥ 4×顶点间距，高频条纹交给法
   }
   // 法线贴图仍保留高频压雪条纹（每张贴图 40 个周期），承担近景细节。
   assert.notEqual(terrainGroomedHeight(1, 10, 64), terrainGroomedHeight(2, 10, 64));
+});
+
+test("滑痕实例池容量：由速度上限/间距/寿命/双板数推导（专家意见2 P1 容量）", () => {
+  const needed = Math.ceil((MAX_SPEED * 10) / 0.75) * 2;
+  assert.equal(needed, 1174, "44 m/s × 10 s / 0.75 m × 双板 = 1174 个实例");
+  assert.equal(trailCapacityFor(MAX_SPEED, 0.75, 10, 2), 1216, "推导值向上取整到 64 的倍数");
+  assert.equal(TRAIL_CAPACITY, trailCapacityFor(MAX_SPEED, 0.75, 10, 2));
+  assert.ok(TRAIL_CAPACITY >= needed, `容量应覆盖最大速度下的完整双轨，实际 ${TRAIL_CAPACITY} < ${needed}`);
+  assert.ok(TRAIL_CAPACITY >= 1200 && TRAIL_CAPACITY <= 1280, `专家建议 1200–1280，实际 ${TRAIL_CAPACITY}`);
+  assert.ok(TRAIL_CAPACITY > 512, "应大于旧固定容量 512");
+
+  // 更大速度/更长寿命 → 更大容量；非法输入安全回落。
+  assert.ok(trailCapacityFor(60, 0.75, 10, 2) > TRAIL_CAPACITY);
+  assert.ok(trailCapacityFor(44, 0.5, 10, 2) > TRAIL_CAPACITY);
+  assert.equal(trailCapacityFor(Number.NaN, 0.75, 10, 2), 64, "非法速度回落最小容量");
+  assert.equal(trailCapacityFor(44, Number.NaN, Number.NaN, Number.NaN), 1216, "非法间距/寿命/板数回落默认值");
+  assert.equal(trailCapacityFor(44, 0.75, 10, 1), 640, "单板容量减半");
 });
 
 test("滑痕沿运动向量插值：低帧率/高速下连续不重叠（专家意见2 P1）", () => {
