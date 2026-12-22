@@ -41,7 +41,8 @@ const TERRAIN_MIN_X = -170;
 const TERRAIN_MAX_X = 170;
 const TERRAIN_MIN_Z = -40;
 const TERRAIN_MAX_Z = 1400;
-const TERRAIN_STEP = 2;
+/** 地形网格顶点间距（米）：顶点色与高度采样步长。 */
+export const TERRAIN_STEP = 2;
 
 const SUN_OFFSET = new THREE.Vector3(-70, 140, -50);
 const SUN_DIRECTION = SUN_OFFSET.clone().normalize();
@@ -788,7 +789,21 @@ export function snowSurfaceFbm(x: number, z: number, octaves = 3): number {
   return clamp(sum / norm, 0, 1);
 }
 
-/** 纯函数：雪面多频 FBM 起伏 + 压雪条纹 + 风吹雪脊 + 迎光/背光方向明暗（P0-1 / 专家意见 #2）。 */
+/**
+ * 顶点色压雪带频率（rad/m）：波长 ≈ 11.4 m ≥ 4×顶点间距（专家意见2 P1）。
+ * 原 2.4 rad/m（波长 2.62 m）在 2 m 网格上接近采样极限，会产生不稳定条纹/摩尔纹；
+ * 高频压雪条纹改由法线贴图（terrainGroomedHeight）承担，mipmap 负责远景衰减。
+ */
+export const TERRAIN_GROOMED_BAND_FREQ = 0.55;
+
+/** 纯函数：顶点色用的低频压雪带明暗（0–1），沿 x 方向缓慢起伏。 */
+export function terrainGroomedBand(x: number, z: number): number {
+  const xx = Number.isFinite(x) ? x : 0;
+  const zz = Number.isFinite(z) ? z : 0;
+  return 0.5 + 0.5 * Math.sin(xx * TERRAIN_GROOMED_BAND_FREQ + 0.18 * Math.sin(zz * 0.09));
+}
+
+/** 纯函数：雪面多频 FBM 起伏 + 低频压雪带 + 风吹雪脊 + 迎光/背光方向明暗（P0-1 / 专家意见 #2）。 */
 export function terrainColorFactors(x: number, z: number, nx: number, ny: number, nz: number): TerrainColorFactors {
   const steep = clamp((1 - ny) * 2.6, 0, 1);
   const fbm = snowSurfaceFbm(x, z, 3);
@@ -798,9 +813,10 @@ export function terrainColorFactors(x: number, z: number, nx: number, ny: number
     0.15 * Math.sin(z * 0.37 + x * 0.19);
   const ripple = clamp(0.5 + 0.42 * wave + 0.16 * (fbm - 0.5), 0, 1);
   const facing = clamp(nx * SUN_DIRECTION.x + ny * SUN_DIRECTION.y + nz * SUN_DIRECTION.z, 0, 1);
-  const groomed = 0.5 + 0.5 * Math.sin(x * 2.4 + 0.18 * Math.sin(z * 0.09));
-  // 斜向风吹雪脊：沿 x 方向的频率低于 z 方向，形成拉长的脊状纹理。
-  const ridgeNoise = snowSurfaceFbm(x * 5.5 + 31.7, z * 1.6 - 17.2, 2);
+  const groomed = terrainGroomedBand(x, z);
+  // 斜向风吹雪脊：沿 x 方向的频率高于 z 方向，形成拉长的脊状纹理；
+  // 顶点色只保留低频（x 向最细晶格 ≈ 4.2 m ≥ 2×顶点间距），更细的脊线由法线贴图承担。
+  const ridgeNoise = snowSurfaceFbm(x * 2.6 + 31.7, z * 1.6 - 17.2, 2);
   const sastrugi = clamp(1 - Math.abs(2 * ridgeNoise - 1), 0, 1);
   const mix = clamp(
     0.28 + 0.5 * ripple + 0.16 * facing - 0.15 * steep + 0.08 * (groomed - 0.5) + 0.05 * (sastrugi - 0.5),

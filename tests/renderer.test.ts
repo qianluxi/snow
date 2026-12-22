@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import * as THREE from "three";
 import {
   NEAR_TREE_DISTANCE,
+  TERRAIN_GROOMED_BAND_FREQ,
   TERRAIN_HEIGHT_OCTAVES,
+  TERRAIN_STEP,
   TREE_VARIANTS,
   cameraDipForAirTime,
   cameraRollTarget,
@@ -43,6 +45,7 @@ import {
   sunOffsetForWeather,
   terrainColorFactors,
   terrainGrainHeight,
+  terrainGroomedBand,
   terrainGroomedHeight,
   terrainNormalBytes,
   terrainRoughnessBytes,
@@ -274,6 +277,38 @@ test("雪面法线纹理源：压雪条纹沿 x 变化、风吹雪脊沿斜向�
     "风吹雪脊应沿 (2,-1) 斜向拉长",
   );
   assert.ok(Math.abs(terrainSastrugiHeight(11, 10, size) - terrainSastrugiHeight(10, 10, size)) > 1e-6);
+});
+
+test("顶点色压雪带限：波长 ≥ 4×顶点间距，高频条纹交给法线贴图（专家意见2 P1 采样混叠）", () => {
+  const span = 400;
+  const sampleStep = 0.1;
+  let crossings = 0;
+  let prev = terrainGroomedBand(0, 100) - 0.5;
+  for (let x = sampleStep; x <= span; x += sampleStep) {
+    const current = terrainGroomedBand(x, 100) - 0.5;
+    if (prev < 0 && current >= 0) crossings += 1;
+    prev = current;
+  }
+  const wavelength = span / crossings;
+  assert.ok(
+    wavelength >= 4 * TERRAIN_STEP,
+    `顶点色压雪带波长应 ≥ 4×顶点间距（${4 * TERRAIN_STEP} m），实际 ${wavelength}`,
+  );
+  assert.ok(wavelength <= 40, `压雪带仍应保留可见的明暗起伏，实际波长 ${wavelength}`);
+  assert.ok(
+    Math.abs((Math.PI * 2) / TERRAIN_GROOMED_BAND_FREQ - wavelength) < 0.5,
+    "实测波长应与频率常量一致",
+  );
+
+  // 顶点色压雪项直接取自该低频带；高频压雪条纹只存在于法线/粗糙度贴图层。
+  assert.equal(terrainColorFactors(10, 100, 0, 1, 0).groomed, terrainGroomedBand(10, 100));
+  assert.equal(terrainGroomedBand(Number.NaN, Number.NaN), terrainGroomedBand(0, 0), "非有限输入安全回落");
+  for (let i = 0; i < 50; i++) {
+    const value = terrainGroomedBand(-150 + i * 6.3, 60 + i * 13.7);
+    assert.ok(Number.isFinite(value) && value >= 0 && value <= 1);
+  }
+  // 法线贴图仍保留高频压雪条纹（每张贴图 40 个周期），承担近景细节。
+  assert.notEqual(terrainGroomedHeight(1, 10, 64), terrainGroomedHeight(2, 10, 64));
 });
 
 test("雪面高度场周期连续：细颗粒与风吹雪脊在贴图边界回绕（专家意见2 P0-问题二）", () => {
