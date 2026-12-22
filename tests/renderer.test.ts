@@ -41,8 +41,12 @@ import {
   resolveWeatherTokens,
   ridgeAerialPerspective,
   ridgeCliffFactor,
+  ridgeColumnSpacing,
+  ridgeFacetContrast,
   ridgeFacetLight,
   ridgeHeightAt,
+  ridgeNoiseBandLimit,
+  ridgePaintParams,
   ridgeLayerGeometry,
   ridgeMistSpecs,
   ridgeParallaxFactor,
@@ -644,6 +648,75 @@ test("跳台几何：雪面顶面 + 两侧积雪切面 + 边缘雪脊轮廓，�
   }
 });
 
+test("山体着色参数：雪线、噪声裸岩、受光与分层对比度可测（专家意见2 三-1 第2轮）", () => {
+  const near = RIDGE_SPECS[0];
+  const mid = RIDGE_SPECS[1];
+  const high = ridgePaintParams(near, 0, -300, near.maxHeight, 0.6, 1);
+  assert.ok(high.snow > 0.9, `高耸峰线雪线应接近 1，实际 ${high.snow}`);
+  assert.equal(ridgePaintParams(near, 0, -300, near.minHeight * 0.45, 0.6, 1).snow, 0, "谷底雪线为 0");
+  for (const params of [high, ridgePaintParams(near, 0, 0, 80, -0.6, 0.45)]) {
+    assert.ok(params.snow >= 0 && params.snow <= 1);
+    assert.ok(params.rockMix >= 0 && params.rockMix <= 1);
+    assert.ok(params.facet >= 0 && params.facet <= 1);
+    assert.ok(params.shadow >= 0 && params.shadow <= 0.5);
+  }
+
+  // 裸岩按噪声分布：同一层不同横向位置差异明显，且受 spec.rock 调制。
+  const left = ridgePaintParams(near, 0, -600, 80, 0, 1).rockMix;
+  const right = ridgePaintParams(near, 0, 600, 80, 0, 1).rockMix;
+  assert.notEqual(left, right, "裸岩分布应随位置变化");
+  assert.ok(
+    ridgePaintParams(mid, 1, 0, 100, 0, 1).rockMix > ridgePaintParams(near, 0, 0, 100, 0, 1).rockMix,
+    "中景层裸岩比例应高于近景层",
+  );
+
+  // 明暗面：受光坡更亮、背光坡更暗；近景对比度最强。
+  const lit = ridgePaintParams(near, 0, 0, 80, 0.6, 1);
+  const shaded = ridgePaintParams(near, 0, 0, 80, -0.6, 1);
+  assert.ok(lit.facet > shaded.facet && lit.shadow < shaded.shadow, "受光面应亮于背光面");
+  assert.ok(ridgeFacetContrast(0) > ridgeFacetContrast(1) && ridgeFacetContrast(1) > ridgeFacetContrast(2));
+  assert.equal(ridgePaintParams(near, 0, 0, 80, 0.6, 1).shadow, (1 - lit.facet) * ridgeFacetContrast(0));
+
+  // 天气联动：太阳高度变化改变受光比例。
+  assert.notEqual(
+    ridgePaintParams(near, 0, 0, 80, 0.6, 1).facet,
+    ridgePaintParams(near, 0, 0, 80, 0.6, 0.45).facet,
+  );
+
+  // 夹取与非有限输入。
+  assert.equal(ridgeFacetContrast(99), ridgeFacetContrast(2));
+  assert.equal(ridgeFacetContrast(-3), ridgeFacetContrast(0));
+  assert.equal(ridgeFacetContrast(Number.NaN), ridgeFacetContrast(0));
+  const bad = ridgePaintParams(near, Number.NaN, Number.NaN, Number.NaN, Number.NaN, Number.NaN);
+  assert.equal(bad.snow, 0);
+  assert.ok(Number.isFinite(bad.rockMix + bad.facet + bad.shadow));
+});
+
+test("山体网格绘制顺序：背面带先于前坡绘制，避免规则锯齿与竖条（专家意见2 三-1 第3轮）", () => {
+  for (const spec of RIDGE_SPECS) {
+    const geometry = ridgeLayerGeometry(spec);
+    const rows = geometry.rows;
+    const backBandTriangles = (geometry.columns - 1) * 2;
+    assert.equal(geometry.indices.length, (geometry.columns - 1) * (rows - 1) * 6, "三角形总数不变");
+    for (const index of geometry.indices) assert.ok(index < geometry.columns * rows, "索引应在顶点范围内");
+
+    // 前 (columns-1)×2 个三角形必须全部属于"峰线 → 后坡底"的背面带。
+    for (let t = 0; t < backBandTriangles; t++) {
+      for (let k = 0; k < 3; k++) {
+        const row = geometry.indices[t * 3 + k] % rows;
+        assert.ok(row === rows - 2 || row === rows - 1, `z=${spec.z} 第 ${t} 个三角形应属于背面带，实际行 ${row}`);
+      }
+    }
+    // 其余三角形（前坡）不再包含后坡底行。
+    for (let t = backBandTriangles; t < geometry.indices.length / 3; t++) {
+      for (let k = 0; k < 3; k++) {
+        const row = geometry.indices[t * 3 + k] % rows;
+        assert.ok(row < rows - 1, `z=${spec.z} 前坡带不应包含后坡底行（三角形 ${t}，行 ${row}）`);
+      }
+    }
+  }
+});
+
 test("山体明暗面：受光比例随峰线坡度与天气太阳方向变化（专家意见2 三-1）", () => {
   // 太阳在 -x 侧：向 +x 抬升的坡面受光，向 -x 抬升的坡面背光。
   assert.ok(ridgeFacetLight(0.6, 1) > 0.5, "朝太阳一侧应更亮");
@@ -654,6 +727,78 @@ test("山体明暗面：受光比例随峰线坡度与天气太阳方向变化�
   assert.ok(ridgeFacetLight(0.6, 0.45) > ridgeFacetLight(0.6, 1), "太阳更低斜时受光面更集中");
   assert.equal(ridgeFacetLight(Number.NaN, Number.NaN), 0.5, "非有限输入安全回落");
   assert.ok(ridgeFacetLight(100, 1) <= 1 && ridgeFacetLight(-100, 1) >= 0, "坡度夹取");
+});
+
+test("山体噪声带限：按列间距降频后相邻列不再逐列跳变（专家意见2 三-1 第3轮）", () => {
+  // 列间距与带限系数。
+  assert.ok(Math.abs(ridgeColumnSpacing(96) - 1800 / 96) < 1e-9);
+  assert.ok(Math.abs(ridgeColumnSpacing(Number.NaN) - 1800 / 64) < 1e-9, "非有限输入按 64 段回落");
+  assert.ok(Math.abs(ridgeColumnSpacing(1) - 900) < 1e-9, "分段数下限为 2");
+  assert.equal(ridgeNoiseBandLimit(0, 0.1), 1, "无列间距时不限制");
+  assert.equal(ridgeNoiseBandLimit(Number.NaN, 0.1), 1);
+  assert.equal(ridgeNoiseBandLimit(18.75, 0), 1, "频率非有限时不限制");
+  assert.ok(ridgeNoiseBandLimit(18.75, 0.099, 3, 4) < ridgeNoiseBandLimit(9, 0.099, 3, 4), "列越疏降频越多");
+  assert.ok(ridgeNoiseBandLimit(18.75, 0.099, 3, 4) <= 1 && ridgeNoiseBandLimit(1, 0.0001, 1, 1) === 1);
+
+  // 三层山体：带限后相邻列的裸岩/悬崖强度跳变显著小于未带限（混叠）版本。
+  for (const spec of RIDGE_SPECS) {
+    const spacing = ridgeColumnSpacing(spec.segments);
+    const deltas = (limited: boolean): { rock: number; cliff: number } => {
+      let rock = 0;
+      let cliff = 0;
+      let prevRock = ridgeRockNoise(-900, spec.seed, limited ? spacing : 0);
+      let prevCliff = ridgeCliffFactor(-900, spec.seed, limited ? spacing : 0);
+      for (let c = 1; c <= spec.segments; c++) {
+        const x = -900 + c * spacing;
+        const nextRock = ridgeRockNoise(x, spec.seed, limited ? spacing : 0);
+        const nextCliff = ridgeCliffFactor(x, spec.seed, limited ? spacing : 0);
+        rock += Math.abs(nextRock - prevRock);
+        cliff += Math.abs(nextCliff - prevCliff);
+        prevRock = nextRock;
+        prevCliff = nextCliff;
+      }
+      return { rock: rock / spec.segments, cliff: cliff / spec.segments };
+    };
+    const aliased = deltas(false);
+    const limited = deltas(true);
+    assert.ok(
+      limited.rock < aliased.rock * 0.5,
+      `z=${spec.z} 裸岩相邻列平均跳变应至少减半：${limited.rock} vs ${aliased.rock}`,
+    );
+    assert.ok(
+      limited.cliff < aliased.cliff * 0.5,
+      `z=${spec.z} 悬崖相邻列平均跳变应至少减半：${limited.cliff} vs ${aliased.cliff}`,
+    );
+
+    // 带限后仍保留疏密变化与成段悬崖/平缓雪坡。
+    const rocks: number[] = [];
+    let cliffs = 0;
+    let smooth = 0;
+    for (let c = 0; c <= spec.segments; c++) {
+      const x = -900 + c * spacing;
+      rocks.push(ridgeRockNoise(x, spec.seed, spacing));
+      const factor = ridgeCliffFactor(x, spec.seed, spacing);
+      if (factor > 0.6) cliffs += 1;
+      if (factor < 0.2) smooth += 1;
+    }
+    assert.ok(Math.max(...rocks) - Math.min(...rocks) > 0.2, `z=${spec.z} 裸岩仍应有明显疏密变化`);
+    assert.ok(cliffs >= 5 && smooth >= 5, `z=${spec.z} 应同时保留悬崖段与平缓段：${cliffs}/${smooth}`);
+  }
+
+  // 着色参数按 spec.segments 带限；不带 segments 的旧式调用保持未带限行为。
+  const near = RIDGE_SPECS[0];
+  const spacing = ridgeColumnSpacing(near.segments);
+  assert.equal(
+    ridgePaintParams(near, 0, 120, 80, 0, 1).rockMix,
+    Math.min(1, Math.max(0, near.rock * (0.3 + 1.25 * ridgeRockNoise(120, near.seed, spacing)))),
+    "带 segments 的着色应使用带限裸岩噪声",
+  );
+  assert.notEqual(
+    ridgePaintParams(near, 0, 120, 80, 0, 1).rockMix,
+    ridgePaintParams({ ...near, segments: undefined }, 0, 120, 80, 0, 1).rockMix,
+    "带限后裸岩混合比例应与未带限不同",
+  );
+  assert.ok(spacing > 0);
 });
 
 test("山体局部悬崖：只在部分区段出现岩壁（专家意见2 三-1）", () => {

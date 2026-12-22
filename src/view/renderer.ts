@@ -332,11 +332,51 @@ export function ridgeHeightAt(x: number, spec: RidgeProfileSpec, halfWidth = RID
   return Math.min(spec.maxHeight, Math.max(spec.minHeight * 0.45, height));
 }
 
-/** 纯函数：山体正面裸岩分布噪声（0–1，专家意见2 三-1：裸岩按噪声分布而非整齐过渡）。 */
-export function ridgeRockNoise(x: number, seed: number): number {
+/** snowSurfaceFbm 内部坐标缩放（用于把输入倍率换算成噪声波长）。 */
+const FBM_COORD_SCALE = 0.045;
+/** 裸岩噪声横向输入倍率（专家意见2 三-1）。 */
+const RIDGE_ROCK_FREQ = 2.2;
+/** 悬崖噪声横向输入倍率（专家意见2 三-1）。 */
+const RIDGE_CLIFF_FREQ = 0.9;
+
+/** 纯函数：山体列间距（m），segments 为该层横向分段数。 */
+export function ridgeColumnSpacing(segments: number): number {
+  const count = Math.max(2, Math.floor(Number.isFinite(segments) ? segments : 64));
+  return (RIDGE_HALF_WIDTH * 2) / count;
+}
+
+/**
+ * 纯函数：山体噪声带限系数（0–1，专家意见2 三-1 第3轮）。
+ * 山体按列采样（近景列间距约 18.75 m、远景 37.5 m），若噪声最细一层的波长小于列间距，
+ * 逐列采样会把噪声混叠成"每列一个随机值"——相邻列的裸岩/悬崖强度大幅跳变，
+ * 在山体上形成规则锯齿尖刺与竖直条带，正好违背"不规则次峰、裸岩按噪声分布而非整齐过渡"。
+ * 这里按列间距降频：最细一层波长至少覆盖 minColumns 列。
+ * columnSpacing 非有限或 ≤0 时不限制（返回 1），保持旧调用与旧断言兼容。
+ */
+export function ridgeNoiseBandLimit(
+  columnSpacing: number,
+  baseFrequency: number,
+  octaves = 3,
+  minColumns = 4,
+): number {
+  if (!Number.isFinite(columnSpacing) || columnSpacing <= 0) return 1;
+  const frequency = Number.isFinite(baseFrequency) && baseFrequency > 0 ? baseFrequency : 0;
+  if (frequency <= 0) return 1;
+  const count = Math.max(1, Math.floor(Number.isFinite(octaves) ? octaves : 1));
+  const finestWavelength = 1 / (frequency * Math.pow(2.03, count - 1));
+  const required = columnSpacing * Math.max(1, Math.floor(Number.isFinite(minColumns) ? minColumns : 1));
+  return Math.min(1, finestWavelength / required);
+}
+
+/**
+ * 纯函数：山体正面裸岩分布噪声（0–1，专家意见2 三-1：裸岩按噪声分布而非整齐过渡）。
+ * columnSpacing 传入该层列间距时按带限采样（见 ridgeNoiseBandLimit），缺省不限制。
+ */
+export function ridgeRockNoise(x: number, seed: number, columnSpacing = 0): number {
   const safeX = Number.isFinite(x) ? x : 0;
   const safeSeed = Number.isFinite(seed) ? Math.trunc(seed) : 0;
-  return snowSurfaceFbm(safeX * 2.2 + (safeSeed % 997) * 1.37, (safeSeed % 89) * 2.1, 3);
+  const scale = ridgeNoiseBandLimit(columnSpacing, RIDGE_ROCK_FREQ * FBM_COORD_SCALE, 3, 4);
+  return snowSurfaceFbm(safeX * scale * RIDGE_ROCK_FREQ + (safeSeed % 997) * 1.37, (safeSeed % 89) * 2.1, 3);
 }
 
 /**
@@ -351,11 +391,54 @@ export function ridgeFacetLight(crestSlope: number, sunHeightScale: number): num
   return clamp(0.5 + slope * -(sun.x / length) * 0.8, 0, 1);
 }
 
-/** 纯函数：局部悬崖强度（0–1，专家意见2 三-1：只有部分区段出现悬崖/岩壁）。 */
-export function ridgeCliffFactor(x: number, seed: number): number {
+/** 纯函数：各层明暗面对比度（近景最强、远景最弱），layerIndex 0=近 1=中 2=远。 */
+export function ridgeFacetContrast(layerIndex: number): number {
+  const order = Math.round(clamp(Number.isFinite(layerIndex) ? layerIndex : 0, 0, 2));
+  return [0.5, 0.34, 0.2][order] ?? 0.2;
+}
+
+export interface RidgePaintParams {
+  /** 雪线比例（峰线越高越接近 1）。 */
+  snow: number;
+  /** 裸岩混合比例（按噪声分布，受 spec.rock 调制）。 */
+  rockMix: number;
+  /** 受光比例（0–1）。 */
+  facet: number;
+  /** 背光阴影强度（(1-受光) × 该层对比度）。 */
+  shadow: number;
+}
+
+/**
+ * 纯函数：单列山体着色参数（专家意见2 三-1 第2轮：把着色逻辑从私有方法抽出为可测纯函数）。
+ * 雪线随峰线高度、裸岩按噪声分布、明暗面随当前天气太阳方向；非有限输入安全回落。
+ */
+export function ridgePaintParams(
+  spec: { minHeight: number; maxHeight: number; seed: number; rock: number; segments?: number },
+  layerIndex: number,
+  x: number,
+  crestY: number,
+  crestSlope: number,
+  sunHeightScale: number,
+): RidgePaintParams {
+  const valley = spec.minHeight * 0.52;
+  const range = Math.max(1, spec.maxHeight - valley);
+  const safeCrest = Number.isFinite(crestY) ? crestY : valley;
+  const snow = clamp((safeCrest - valley) / range, 0, 1);
+  const columnSpacing = Number.isFinite(spec.segments) ? ridgeColumnSpacing(spec.segments as number) : 0;
+  const rockMix = clamp(spec.rock * (0.3 + 1.25 * ridgeRockNoise(x, spec.seed, columnSpacing)), 0, 1);
+  const facet = ridgeFacetLight(crestSlope, sunHeightScale);
+  return { snow, rockMix, facet, shadow: (1 - facet) * ridgeFacetContrast(layerIndex) };
+}
+
+/**
+ * 纯函数：局部悬崖强度（0–1，专家意见2 三-1：只有部分区段出现悬崖/岩壁）。
+ * columnSpacing 传入该层列间距时按带限采样，避免悬崖带逐列跳变形成规则尖刺。
+ */
+export function ridgeCliffFactor(x: number, seed: number, columnSpacing = 0): number {
   const safeX = Number.isFinite(x) ? x : 0;
   const safeSeed = Number.isFinite(seed) ? Math.trunc(seed) : 0;
-  const noise = snowSurfaceFbm(safeX * 0.9 + (safeSeed % 1000) * 3.7, (safeSeed % 97) * 1.3, 2);
+  const scale = ridgeNoiseBandLimit(columnSpacing, RIDGE_CLIFF_FREQ * FBM_COORD_SCALE, 2, 4);
+  const noise = snowSurfaceFbm(safeX * scale * RIDGE_CLIFF_FREQ + (safeSeed % 1000) * 3.7, (safeSeed % 97) * 1.3, 2);
   return clamp((noise - 0.42) * 3.2, 0, 1);
 }
 
@@ -427,10 +510,11 @@ export function ridgeLayerGeometry(spec: RidgeSpec): RidgeLayerGeometry {
   const valley = spec.minHeight * 0.52;
   const frontZ = spec.z - spec.depth * 0.5;
   const backZ = spec.z + spec.depth;
+  const columnSpacing = ridgeColumnSpacing(spec.segments);
   for (let c = 0; c < columns; c++) {
     const x = -RIDGE_HALF_WIDTH + (2 * RIDGE_HALF_WIDTH * c) / (columns - 1);
     const crest = ridgeHeightAt(x, spec);
-    const cliff = ridgeCliffFactor(x, spec.seed);
+    const cliff = ridgeCliffFactor(x, spec.seed, columnSpacing);
     for (let r = 0; r < rows; r++) {
       const row = layout[r];
       const offset = (c * rows + r) * 3;
@@ -454,9 +538,15 @@ export function ridgeLayerGeometry(spec: RidgeSpec): RidgeLayerGeometry {
       positions[offset + 2] = z;
     }
   }
+  // 索引顺序：先画"峰线 → 后坡底"的背面带，再画前坡各带（专家意见2 三-1 第3轮）。
+  // 山体材质关闭深度测试（层间先后由 renderOrder 控制），同一网格内按绘制顺序互相覆盖；
+  // 若按"列 → 行"顺序生成，每列的背面三角形会画在该列正面之后，却盖住前一列的正面，
+  // 在山体上形成规则的锯齿尖刺与竖直条带（背面颜色为雾色，正好与正面雪色交替）。
   let i = 0;
-  for (let c = 0; c < columns - 1; c++) {
-    for (let r = 0; r < rows - 1; r++) {
+  const bands: number[] = [rows - 2];
+  for (let r = 0; r < rows - 2; r++) bands.push(r);
+  for (const r of bands) {
+    for (let c = 0; c < columns - 1; c++) {
       const a = c * rows + r;
       const b = a + 1;
       const d = (c + 1) * rows + r;
@@ -2369,26 +2459,21 @@ export class Renderer {
     const crest = new THREE.Color(STYLE.ridgeSnowCrest).lerp(new THREE.Color(tokens.sunColor), 0.45 + perspective.crestContrast * 0.17);
     const shade = fog.clone().lerp(new THREE.Color(tokens.hemiGround), perspective.shade);
     const back = fog.clone().lerp(base, 0.3);
-    const valley = spec.minHeight * 0.52;
-    const range = Math.max(1, spec.maxHeight - valley);
-    const facetContrast = [0.5, 0.34, 0.2][layerIndex] ?? 0.2;
     const crestRow = Math.max(0, layout.findIndex((row) => row.role === "crest"));
     const color = new THREE.Color();
     for (let c = 0; c < columns; c++) {
       const baseIndex = c * rows;
       const x = position.getX(baseIndex);
       const crestY = position.getY(baseIndex + crestRow);
-      const snow = clamp((crestY - valley) / range, 0, 1);
-      // 裸岩按噪声分布（专家意见2 三-1），不再使用按列的正弦条纹。
-      const rockNoise = ridgeRockNoise(x, spec.seed);
-      const rockMix = clamp(spec.rock * (0.3 + 1.25 * rockNoise), 0, 1);
       const left = Math.max(0, c - 1);
       const right = Math.min(columns - 1, c + 1);
       const dx = position.getX(right * rows) - position.getX(left * rows);
       const slope = dx > 0 ? (position.getY(right * rows + crestRow) - position.getY(left * rows + crestRow)) / dx : 0;
-      // 峰线向 +x 抬升的一侧朝 -x（太阳所在侧）受光；太阳方向随天气变化。
-      const facet = ridgeFacetLight(slope, tokens.sunHeightScale);
-      const shadow = (1 - facet) * facetContrast;
+      // 雪线 / 噪声裸岩 / 受光面 / 背光阴影统一由纯函数给出（专家意见2 三-1 第2轮：着色参数可测）。
+      const paint = ridgePaintParams(spec, layerIndex, x, crestY, slope, tokens.sunHeightScale);
+      const snow = paint.snow;
+      const rockMix = paint.rockMix;
+      const shadow = paint.shadow;
       for (let r = 0; r < rows; r++) {
         const role = layout[r].role;
         if (role === "base") {
