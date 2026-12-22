@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as THREE from "three";
 import {
   NEAR_TREE_DISTANCE,
+  TERRAIN_HEIGHT_OCTAVES,
   TREE_VARIANTS,
   cameraDipForAirTime,
   cameraRollTarget,
@@ -41,11 +42,13 @@ import {
   sprayVisual,
   sunOffsetForWeather,
   terrainColorFactors,
+  terrainGrainHeight,
   terrainGroomedHeight,
   terrainNormalBytes,
   terrainRoughnessBytes,
   terrainSastrugiHeight,
   terrainTextureFilter,
+  tileValueNoise,
   trailVisibilityForEdge,
   trailWidthForEdge,
   treeCorridorDistance,
@@ -53,7 +56,7 @@ import {
   treeVariantIndex,
 } from "../src/view/renderer.ts";
 import { ENV_LIGHT_TOKENS, LOW_LIGHT_TOKENS, SKY_PRESETS, STYLE, isWeatherPreset } from "../src/style.ts";
-import { generateWorld } from "../src/world/mountain.ts";
+import { generateWorld, mulberry32 } from "../src/world/mountain.ts";
 import { formatStartSummary, meterVisual } from "../src/ui/hud.ts";
 import type { SaveData } from "../src/persistence.ts";
 
@@ -265,12 +268,76 @@ test("雪面法线纹理源：压雪条纹沿 x 变化、风吹雪脊沿斜向�
   assert.notEqual(terrainGroomedHeight(1, 10, size), terrainGroomedHeight(2, 10, size));
   assert.equal(terrainGroomedHeight(1, 10, size), terrainGroomedHeight(1, 37, size), "压雪条纹沿 y 方向不变");
   assert.ok(Math.abs(terrainSastrugiHeight(10, 10, size)) <= 0.016 + 1e-12);
-  // 沿 (+2, -1) 方向移动时相位 x*0.45+y*0.9 不变，脊线应沿该斜向拉长。
+  // 沿 (+2, -1) 方向移动时相位 x*0.5+y 不变，脊线应沿该斜向拉长。
   assert.ok(
     Math.abs(terrainSastrugiHeight(10 + 2, 10 - 1, size) - terrainSastrugiHeight(10, 10, size)) < 1e-9,
     "风吹雪脊应沿 (2,-1) 斜向拉长",
   );
   assert.ok(Math.abs(terrainSastrugiHeight(11, 10, size) - terrainSastrugiHeight(10, 10, size)) > 1e-6);
+});
+
+test("雪面高度场周期连续：细颗粒与风吹雪脊在贴图边界回绕（专家意见2 P0-问题二）", () => {
+  const size = 64;
+  const seed = 0x7e44a1;
+  for (const y of [0, 7, 31, 63]) {
+    assert.equal(terrainGrainHeight(0, y, size, seed), terrainGrainHeight(size, y, size, seed), "H(0,y)=H(N,y)");
+    assert.equal(
+      terrainGrainHeight(-1, y, size, seed),
+      terrainGrainHeight(size - 1, y, size, seed),
+      "负坐标同样按周期回绕",
+    );
+  }
+  for (const x of [0, 5, 40, 63]) {
+    assert.equal(terrainGrainHeight(x, 0, size, seed), terrainGrainHeight(x, size, size, seed), "H(x,0)=H(x,N)");
+  }
+  const grain = terrainGrainHeight(3, 9, size, seed);
+  assert.equal(grain, terrainGrainHeight(3, 9, size, seed), "细颗粒应完全确定");
+  assert.notEqual(grain, terrainGrainHeight(4, 9, size, seed), "逐像素细节仍应存在");
+  assert.ok(Math.abs(grain) <= 0.04 + 1e-12, `细颗粒幅度应保持 ±0.04，实际 ${grain}`);
+  assert.equal(
+    terrainGrainHeight(Number.NaN, 9, size, seed),
+    terrainGrainHeight(0, 9, size, seed),
+    "非有限坐标安全回落",
+  );
+
+  for (const y of [0, 13, 63]) {
+    assert.ok(
+      Math.abs(terrainSastrugiHeight(0, y, size) - terrainSastrugiHeight(size, y, size)) < 1e-9,
+      "风吹雪脊 x 向边界应连续",
+    );
+  }
+  for (const x of [0, 21, 63]) {
+    assert.ok(
+      Math.abs(terrainSastrugiHeight(x, 0, size) - terrainSastrugiHeight(x, size, size)) < 1e-9,
+      "风吹雪脊 y 向边界应连续",
+    );
+  }
+  assert.ok(
+    Math.abs(terrainGroomedHeight(0, 0, size) - terrainGroomedHeight(size, 0, size)) < 1e-9,
+    "压雪条纹 x 向边界应连续",
+  );
+
+  // 高度场只能由周期层构成：用导出的周期层独立重建，应与实现逐值一致（无逐像素非周期随机项）。
+  const rng = mulberry32(seed);
+  const expected = new Float32Array(size * size);
+  let total = 0;
+  for (const [period, amp] of TERRAIN_HEIGHT_OCTAVES) {
+    const noise = tileValueNoise(size, period, rng);
+    for (let i = 0; i < expected.length; i++) expected[i] += noise[i] * amp;
+    total += amp;
+  }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = y * size + x;
+      expected[i] =
+        expected[i] / total +
+        terrainGroomedHeight(x, y, size) +
+        terrainSastrugiHeight(x, y, size) +
+        terrainGrainHeight(x, y, size, seed);
+    }
+  }
+  const field = createTerrainHeightField(size, seed);
+  assert.deepEqual(Array.from(field), Array.from(expected), "高度场应由周期噪声层构成");
 });
 
 test("程序化雪面贴图：高度场确定、法线/粗糙度字节范围合法", () => {

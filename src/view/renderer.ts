@@ -810,7 +810,7 @@ export function terrainColorFactors(x: number, z: number, nx: number, ny: number
   return { steep, ripple, facing, groomed, sastrugi, mix };
 }
 
-function tileValueNoise(size: number, period: number, rng: () => number): Float32Array {
+export function tileValueNoise(size: number, period: number, rng: () => number): Float32Array {
   const grid = new Float32Array(period * period);
   for (let i = 0; i < grid.length; i++) grid[i] = rng();
   const out = new Float32Array(size * size);
@@ -841,34 +841,59 @@ export function terrainGroomedHeight(x: number, y: number, size: number): number
   return 0.03 * Math.sin((x / size) * Math.PI * 2 * 40);
 }
 
-/** 纯函数：斜向风吹雪脊高度（相沿 2:-1 方向拉长，法线贴图产生不同方向高光）。 */
+/**
+ * 纯函数：斜向风吹雪脊高度（相沿 2:-1 方向拉长，法线贴图产生不同方向高光）。
+ * 相位沿 x、y 都取整数个周期（0.5×12=6、1×12=12），保证 RepeatWrapping 边界连续无接缝。
+ */
 export function terrainSastrugiHeight(x: number, y: number, size: number): number {
-  return 0.016 * Math.sin(((x * 0.45 + y * 0.9) / size) * Math.PI * 2 * 12);
+  return 0.016 * Math.sin(((x * 0.5 + y) / size) * Math.PI * 2 * 12);
 }
 
-/** 纯函数：固定种子 4 层 fbm + 细颗粒高度场，范围约 [0,1]。 */
+/** 雪面高度场 fbm 分层（周期网格数, 振幅）：每层都按 size 周期回绕。 */
+export const TERRAIN_HEIGHT_OCTAVES: readonly (readonly [number, number])[] = [
+  [8, 0.5],
+  [16, 0.26],
+  [32, 0.15],
+  [64, 0.09],
+];
+
+/**
+ * 纯函数：周期细颗粒噪声（专家意见2 P0-问题二），范围 ±0.04。
+ * 按 size 周期回绕的整数坐标做哈希采样，保证 H(0,y)=H(N,y)、H(x,0)=H(x,N)，
+ * 重复贴图不会在边界出现规律性接缝（非有限输入安全回落）。
+ */
+export function terrainGrainHeight(x: number, y: number, size: number, seed: number): number {
+  const n = Math.max(1, Math.floor(Number.isFinite(size) ? size : 1));
+  const wrap = (value: number): number => {
+    if (!Number.isFinite(value)) return 0;
+    return ((Math.floor(value) % n) + n) % n;
+  };
+  const s = Number.isFinite(seed) ? Math.trunc(seed) : 0;
+  const ix = (wrap(x) + Math.imul(s, 7919)) | 0;
+  const iy = (wrap(y) + Math.imul(s, 104729)) | 0;
+  return (hash2D(ix, iy) - 0.5) * 0.08;
+}
+
+/** 纯函数：固定种子 4 层 fbm + 压雪条纹 + 风吹雪脊 + 周期细颗粒高度场，范围约 [0,1]。 */
 export function createTerrainHeightField(size: number, seed: number): Float32Array {
   const rng = mulberry32(seed);
   const field = new Float32Array(size * size);
-  const octaves: readonly [number, number][] = [
-    [8, 0.5],
-    [16, 0.26],
-    [32, 0.15],
-    [64, 0.09],
-  ];
   let total = 0;
-  for (const [period, amp] of octaves) {
+  for (const [period, amp] of TERRAIN_HEIGHT_OCTAVES) {
     const noise = tileValueNoise(size, period, rng);
     for (let i = 0; i < field.length; i++) field[i] += noise[i] * amp;
     total += amp;
   }
-  // 压雪机方向性条纹 + 斜向风吹雪脊：叠加在 fbm 微起伏上，供法线/粗糙度贴图产生不同方向高光。
+  // 叠加层全部按 size 周期回绕：压雪机方向性条纹、斜向风吹雪脊与细颗粒噪声，
+  // 供法线/粗糙度贴图产生不同方向高光，同时保证 RepeatWrapping 边界连续。
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const i = y * size + x;
-      const corduroy = terrainGroomedHeight(x, y, size);
-      const sastrugi = terrainSastrugiHeight(x, y, size);
-      field[i] = field[i] / total + corduroy + sastrugi + (rng() - 0.5) * 0.08;
+      field[i] =
+        field[i] / total +
+        terrainGroomedHeight(x, y, size) +
+        terrainSastrugiHeight(x, y, size) +
+        terrainGrainHeight(x, y, size, seed);
     }
   }
   return field;
@@ -905,8 +930,9 @@ export function terrainRoughnessBytes(size: number, seed: number): Uint8Array {
     for (let x = 0; x < size; x++) {
       const i = y * size + x;
       // 压雪纹路处略降低粗糙度，让迎光面出现细密的雪脊高光；斜向风吹雪脊形成不同方向高光。
-      const corduroy = 0.03 * Math.sin((x / size) * Math.PI * 2 * 40);
-      const windRidge = 0.018 * Math.sin(((x * 0.45 + y * 0.9) / size) * Math.PI * 2 * 12);
+      // 两条纹路都取自周期函数，保证粗糙度贴图在 RepeatWrapping 边界连续。
+      const corduroy = terrainGroomedHeight(x, y, size);
+      const windRidge = terrainSastrugiHeight(x, y, size);
       const micro = clamp(coarse[i] * 0.45 + medium[i] * 0.35 + fine[i] * 0.2, 0, 1);
       const value = Math.round(clamp(0.78 + micro * 0.16 - corduroy + windRidge, 0.78, 0.96) * 255);
       data[i * 4] = value;
