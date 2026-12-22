@@ -63,8 +63,9 @@ const SNOW_RNG_SEED = 0xc0ffee;
 const SPRAY_RNG_SEED = 0x5eed5;
 const SNOW_OPACITY = 0.72;
 
-const TERRAIN_SKIRT_WIDTH = 90;
-const TERRAIN_SKIRT_COLUMNS = 6;
+/** 地形侧向裙边：宽度 90 m、6 列（列间距 15 m，大于顶点色压雪带波长）。 */
+export const TERRAIN_SKIRT_WIDTH = 90;
+export const TERRAIN_SKIRT_COLUMNS = 6;
 const RIDGE_HALF_WIDTH = 900;
 const RIDGE_BOTTOM_Y = -160;
 
@@ -1250,9 +1251,12 @@ export function terrainGroomedBand(x: number, z: number): number {
  * 专家意见2 P1（方案 A）：不再烘焙固定太阳方向的迎光/背光项——天气会改变太阳高度，
  * 顶点色里的固定方向明暗与实时方向光/阴影不一致；方向性光照交给 DirectionalLight、法线与阴影系统。
  * ny 仅用于坡度（陡峭处混入岩色），非有限输入安全回落。
+ * detail（0–1）：压雪带与雪脊两项细节的权重。地形网格按 2 m 采样时取 1；
+ * 侧向裙边按 15 m 列间距采样（大于压雪带波长）时按 1-t 衰减，避免裙边出现混叠条纹。
  */
-export function terrainColorFactors(x: number, z: number, ny: number): TerrainColorFactors {
+export function terrainColorFactors(x: number, z: number, ny: number, detail = 1): TerrainColorFactors {
   const safeNy = Number.isFinite(ny) ? ny : 1;
+  const weight = clamp(Number.isFinite(detail) ? detail : 1, 0, 1);
   const steep = clamp((1 - safeNy) * 2.6, 0, 1);
   const fbm = snowSurfaceFbm(x, z, 3);
   const wave =
@@ -1260,12 +1264,18 @@ export function terrainColorFactors(x: number, z: number, ny: number): TerrainCo
     0.3 * Math.sin(x * 0.21 - z * 0.13) +
     0.15 * Math.sin(z * 0.37 + x * 0.19);
   const ripple = clamp(0.5 + 0.42 * wave + 0.16 * (fbm - 0.5), 0, 1);
-  const groomed = terrainGroomedBand(x, z);
+  const groomedBand = terrainGroomedBand(x, z);
   // 斜向风吹雪脊：沿 x 方向的频率高于 z 方向，形成拉长的脊状纹理；
   // 顶点色只保留低频（x 向最细晶格 ≈ 4.2 m ≥ 2×顶点间距），更细的脊线由法线贴图承担。
   const ridgeNoise = snowSurfaceFbm(x * 2.6 + 31.7, z * 1.6 - 17.2, 2);
-  const sastrugi = clamp(1 - Math.abs(2 * ridgeNoise - 1), 0, 1);
-  const mix = clamp(0.28 + 0.5 * ripple - 0.15 * steep + 0.08 * (groomed - 0.5) + 0.05 * (sastrugi - 0.5), 0, 1);
+  const sastrugiBand = clamp(1 - Math.abs(2 * ridgeNoise - 1), 0, 1);
+  const groomed = groomedBand * weight;
+  const sastrugi = sastrugiBand * weight;
+  const mix = clamp(
+    0.28 + 0.5 * ripple - 0.15 * steep + weight * (0.08 * (groomedBand - 0.5) + 0.05 * (sastrugiBand - 0.5)),
+    0,
+    1,
+  );
   return { steep, ripple, groomed, sastrugi, mix };
 }
 
@@ -2671,7 +2681,8 @@ export class Renderer {
           uvs[uv++] = (x - TERRAIN_MIN_X) / (TERRAIN_MAX_X - TERRAIN_MIN_X);
           uvs[uv++] = (z - TERRAIN_MIN_Z) / (TERRAIN_MAX_Z - TERRAIN_MIN_Z);
           const n = normalAt(x, z, 1);
-          const factors = terrainColorFactors(x, z, n.ny);
+          // 裙边列间距 15 m 大于压雪带波长，按 1-t 衰减高频顶点色项（内缘 t=0 与地形边缘一致）。
+          const factors = terrainColorFactors(x, z, n.ny, 1 - t);
           color.copy(snowShade).lerp(snowLight, factors.mix);
           color.lerp(snowLight, factors.groomed * 0.05 + factors.sastrugi * 0.06);
           color.lerp(rockTint, factors.steep * 0.55);

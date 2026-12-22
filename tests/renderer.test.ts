@@ -15,6 +15,8 @@ import {
   SPRAY_FRAGMENT_SHADER,
   TERRAIN_GROOMED_BAND_FREQ,
   TERRAIN_HEIGHT_OCTAVES,
+  TERRAIN_SKIRT_COLUMNS,
+  TERRAIN_SKIRT_WIDTH,
   TERRAIN_STEP,
   TRAIL_CAPACITY,
   TREE_VARIANTS,
@@ -721,6 +723,34 @@ test("山体分层几何：近景最密并含悬崖带，峰线与剖面一致�
   }
   assert.ok(steep >= 5, `近景应存在陡峭悬崖带，实际 ${steep} 列`);
   assert.ok(gentle >= 5, `悬崖应只是局部，实际平缓 ${gentle} 列`);
+});
+
+test("顶点色细节权重：裙边按 15 m 列间距采样时衰减高频项（专家意见2 P1 第2轮）", () => {
+  const skirtStep = TERRAIN_SKIRT_WIDTH / TERRAIN_SKIRT_COLUMNS;
+  const wavelength = (Math.PI * 2) / TERRAIN_GROOMED_BAND_FREQ;
+  assert.ok(skirtStep > wavelength / 2, `裙边列间距 ${skirtStep} m 大于半波长 ${wavelength / 2} m，必须衰减高频顶点色项`);
+
+  const full = terrainColorFactors(10, 100, 0.9, 1);
+  const faded = terrainColorFactors(10, 100, 0.9, 0);
+  assert.equal(full.groomed, terrainGroomedBand(10, 100), "地形网格（2 m）保留完整压雪带");
+  assert.equal(faded.groomed, 0, "裙边外缘不再叠加压雪带");
+  assert.equal(faded.sastrugi, 0, "裙边外缘不再叠加雪脊");
+  assert.equal(full.ripple, faded.ripple, "低频起伏不受细节权重影响");
+  assert.equal(full.steep, faded.steep);
+
+  // 混合项：权重只缩放细节项，不引入额外偏置。
+  const lowFrequency = 0.28 + 0.5 * full.ripple - 0.15 * full.steep;
+  assert.ok(Math.abs(faded.mix - lowFrequency) < 1e-12, "权重为 0 时混合项只剩低频起伏与坡度");
+  const detailed =
+    lowFrequency + 0.08 * (terrainGroomedBand(10, 100) - 0.5) + 0.05 * (full.sastrugi - 0.5);
+  assert.ok(Math.abs(full.mix - detailed) < 1e-12, "权重为 1 时混合项应包含压雪带与雪脊");
+
+  // 权重夹取与非有限输入。
+  assert.equal(terrainColorFactors(10, 100, 0.9, 5).groomed, full.groomed, "权重上限夹取 1");
+  assert.equal(terrainColorFactors(10, 100, 0.9, -1).groomed, 0, "权重下限夹取 0");
+  assert.equal(terrainColorFactors(10, 100, 0.9, Number.NaN).groomed, full.groomed, "非有限权重按 1 处理");
+  const half = terrainColorFactors(10, 100, 0.9, 0.5);
+  assert.ok(Math.abs(half.groomed - full.groomed * 0.5) < 1e-12, "半权重按比例缩放");
 });
 
 test("雪面高度场周期连续：细颗粒与风吹雪脊在贴图边界回绕（专家意见2 P0-问题二）", () => {
