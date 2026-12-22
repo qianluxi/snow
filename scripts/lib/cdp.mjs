@@ -20,7 +20,8 @@ export function gitRevision() {
   const commit = run(["rev-parse", "HEAD"]);
   const branch = run(["rev-parse", "--abbrev-ref", "HEAD"]);
   // 只检查已跟踪文件的修改（--untracked-files=no）：未跟踪的本地文档/参考目录不影响“是否脏”；
-  // 仓库中预先存在的 docs/专家意见*.md 增删是使用者提供的评审材料，同样不计入代码脏状态。
+  // 仓库中预先存在的 docs/专家意见*.md 增删是使用者提供的评审材料，同样不计入代码脏状态；
+  // baselines/ 是截图/基准脚本自身的产物（重跑基线会改写其中的 PNG 与 JSON），不代表源码被改动。
   const status = run(["-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=no"]);
   const dirtyLines =
     status === null
@@ -28,7 +29,12 @@ export function gitRevision() {
       : status
           .split("\n")
           .map((line) => line.trim())
-          .filter((line) => line.length > 0 && !/^[ADMR?]+\s+docs\/专家意见\d*\.md$/.test(line));
+          .filter(
+            (line) =>
+              line.length > 0 &&
+              !/^[ADMR?]+\s+docs\/专家意见\d*\.md$/.test(line) &&
+              !/^[ADMR?]+\s+baselines\//.test(line),
+          );
   return {
     gitCommit: commit,
     gitBranch: branch,
