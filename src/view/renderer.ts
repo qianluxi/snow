@@ -110,7 +110,6 @@ const WEATHER_TRANSITION_SECONDS = 1.5;
 const TERRAIN_TEXTURE_SEED = 0x7e44a1;
 
 const BACKDROP_PARALLAX_X = 0.5;
-const BACKDROP_PARALLAX_Y = 0.2;
 const BACKDROP_PARALLAX_Z = 0.9;
 
 interface Snowflake {
@@ -387,9 +386,11 @@ export interface RidgeParallaxFactor {
  */
 export function ridgeParallaxFactor(layerIndex: number): RidgeParallaxFactor {
   const order = clamp(Number.isFinite(layerIndex) ? layerIndex : 0, 0, 2);
+  // 纵向（y）必须几乎完全跟随相机：雪道从起点到终点下降数百米，若按旧的 0.14–0.24 只跟随一部分，
+  // 相机下降后山体会相对抬升到镜头之上，山脚裙边与地形之间露出大片雾色横带（专家意见3 三-1/三-2）。
   return {
     x: 0.35 + order * 0.1,
-    y: 0.14 + order * 0.05,
+    y: 0.97 + order * 0.01,
     z: 0.72 + order * 0.1,
   };
 }
@@ -578,8 +579,8 @@ export function ridgeRowLayout(detail: number): readonly RidgeRowSpec[] {
     return [
       { role: "base", smoothDepth: 0, smoothHeight: 0 },
       { role: "slope", smoothDepth: 0.28, smoothHeight: 0.22 },
-      { role: "cliffBase", smoothDepth: 0.5, smoothHeight: 0.45, steepDepth: 0.55, steepHeight: 0.5 },
-      { role: "cliffTop", smoothDepth: 0.68, smoothHeight: 0.7, steepDepth: 0.6, steepHeight: 0.88 },
+      { role: "cliffBase", smoothDepth: 0.38, smoothHeight: 0.45, steepDepth: 0.55, steepHeight: 0.5 },
+      { role: "cliffTop", smoothDepth: 0.78, smoothHeight: 0.7, steepDepth: 0.6, steepHeight: 0.88 },
       { role: "crest", smoothDepth: 1, smoothHeight: 1 },
       { role: "back", smoothDepth: 1, smoothHeight: 0 },
     ];
@@ -618,7 +619,11 @@ export function ridgeLayerGeometry(spec: RidgeSpec): RidgeLayerGeometry {
   const layout = ridgeRowLayout(spec.detail);
   const rows = layout.length;
   const positions = new Float32Array(columns * rows * 3);
-  const valley = spec.minHeight * 0.52;
+  // 山体前坡行底：旧实现 valley=minHeight*0.52 使岩带/雪坡全部挤在峰顶下方几十米内，
+  // 山脚到谷底只剩一整块 200 m 高的雾色裙边（专家意见3 三-1：大面积水平雾色带）。
+  // 现在把前坡行展开到峰顶下方约 1.5~2 倍 minHeight 处，让岩带/雪坡覆盖真正的山体高度；
+  // 裙边（base→slope）只保留在最下方一段，并由 paintRidgeLayer 染成接近天空地平线的雾色。
+  const valley = -spec.minHeight;
   const frontZ = spec.z - spec.depth * 0.5;
   const backZ = spec.z + spec.depth;
   const columnSpacing = ridgeColumnSpacing(spec.segments);
@@ -3686,6 +3691,10 @@ export class Renderer {
     const crest = new THREE.Color(STYLE.ridgeSnowCrest).lerp(new THREE.Color(tokens.sunColor), 0.45 + perspective.crestContrast * 0.17);
     const shade = fog.clone().lerp(new THREE.Color(tokens.hemiGround), perspective.shade);
     const back = fog.clone().lerp(base, 0.3);
+    // 山脚裙边/低处雾气：向天空地平线色靠拢，使山体底部与天空 Shader 连续过渡，不再是一条水平雾色带。
+    const skirt = fog.clone().lerp(horizon, 0.82);
+    // 高海拔山体积雪（远景雪面被大气压淡时向地平线轻混）。
+    const bodySnow = new THREE.Color(STYLE.ridgeSnowCrest).lerp(horizon, 0.18 + perspective.haze * 0.4);
     const crestRow = Math.max(0, layout.findIndex((row) => row.role === "crest"));
     const color = new THREE.Color();
     for (let c = 0; c < columns; c++) {
@@ -3704,20 +3713,23 @@ export class Renderer {
       for (let r = 0; r < rows; r++) {
         const role = layout[r].role;
         if (role === "base") {
-          color.copy(fog);
+          color.copy(skirt);
         } else if (role === "back") {
           color.copy(back).lerp(shade, 0.25);
         } else if (role === "crest") {
           color.copy(base).lerp(crest, 0.16 + snow * perspective.crestContrast);
           color.lerp(shade, shadow * 0.6);
         } else if (role === "slope") {
-          color.copy(base).lerp(crest, 0.1 + 0.24 * snow);
-          color.lerp(rock, rockMix * 0.7);
-          color.lerp(shade, shadow);
+          // 低坡：以天空雾色为底，向山体岩石/积雪色过渡，保留噪声裸岩与弱阴影，避免整片纯雾色。
+          color.copy(skirt).lerp(rock, 0.16 + 0.34 * rockMix);
+          color.lerp(bodySnow, 0.1 + 0.24 * snow);
+          color.lerp(shade, shadow * 0.35);
         } else {
-          // 悬崖底/崖顶：岩壁为主，局部保留积雪。
-          color.copy(rock).lerp(crest, 0.08 + (1 - rockMix) * 0.22);
-          color.lerp(shade, shadow);
+          // 悬崖底/崖顶：岩壁为主，局部保留积雪，越高越亮、阴影越深。
+          const high = role === "cliffTop" ? 1 : 0;
+          color.copy(rock).lerp(shade, shadow * (0.55 + high * 0.25));
+          color.lerp(bodySnow, 0.1 + high * 0.12 + (0.18 + high * 0.22) * snow * (1 - rockMix * 0.65));
+          color.lerp(crest, 0.08 + high * 0.1);
         }
         colorAttr.setXYZ(baseIndex + r, color.r, color.g, color.b);
       }
@@ -3756,6 +3768,8 @@ export class Renderer {
     const height = 220;
     const centerY = 70;
     const geo = new THREE.PlaneGeometry(width, height, 1, 1);
+    // 平面几何自带偏移：中心位于相机上方 70 m、前方 760 m（视差只平移 mesh，不覆盖该偏移）。
+    geo.translate(0, centerY, 760);
     const mat = new THREE.ShaderMaterial({
       uniforms: {
         uColor: { value: new THREE.Color(STYLE.horizonGlow) },
@@ -3788,8 +3802,6 @@ export class Renderer {
       side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.y = centerY;
-    mesh.position.z = 760;
     mesh.name = "horizon-glow";
     mesh.renderOrder = -925;
     mesh.frustumCulled = false;
@@ -5122,7 +5134,6 @@ export class Renderer {
     const cam = this.camera.position;
     this.skyDome.position.copy(cam);
     const backdropX = cam.x * BACKDROP_PARALLAX_X;
-    const backdropY = cam.y * BACKDROP_PARALLAX_Y;
     const backdropZ = cam.z * BACKDROP_PARALLAX_Z;
     for (let i = 0; i < this.ridgeMeshes.length; i++) {
       const factor = ridgeParallaxFactor(i);
@@ -5134,8 +5145,8 @@ export class Renderer {
       cam.y * distantFactor.y,
       cam.z * distantFactor.z,
     );
-    this.horizonGlow.position.set(backdropX, backdropY, backdropZ);
-    this.ridgeMistLayer.position.set(backdropX, backdropY, backdropZ);
+    this.horizonGlow.position.set(backdropX, cam.y, backdropZ);
+    this.ridgeMistLayer.position.set(backdropX, cam.y, backdropZ);
   }
 
   private draw(): void {

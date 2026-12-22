@@ -1375,6 +1375,30 @@ test("山体分层视差：越远层越随相机保持远距，输入夹取安�
   assert.deepEqual(ridgeParallaxFactor(Number.NaN), near);
 });
 
+test("背景纵向锚定：视差 y 接近 1，山体前坡行展开到山脚避免雾色横带（专家意见3 三-1）", () => {
+  // 雪道全程下降数百米：y 视差系数若明显小于 1，相机下降后山体相对抬升，山脚与地形之间会露出水平雾带。
+  for (let layer = 0; layer <= 2; layer++) {
+    const factor = ridgeParallaxFactor(layer);
+    assert.ok(factor.y >= 0.95 && factor.y < 1, `第 ${layer} 层 y 视差应接近 1，实际 ${factor.y}`);
+  }
+  // 前坡岩带/雪坡行应覆盖山体的主要高度（不再全部挤在峰顶下方几十米、下方只剩一块雾色裙边）。
+  for (const spec of RIDGE_SPECS) {
+    const geometry = ridgeLayerGeometry(spec);
+    const layout = ridgeRowLayout(spec.detail);
+    const crestRow = layout.findIndex((row) => row.role === "crest");
+    const slopeRow = layout.findIndex((row) => row.role === "slope");
+    assert.ok(crestRow > slopeRow && slopeRow > 0, "应为 base→slope→…→crest 布局");
+    let lowestBody = Number.POSITIVE_INFINITY;
+    for (let c = 0; c < geometry.columns; c++) {
+      const y = geometry.positions[(c * geometry.rows + slopeRow) * 3 + 1];
+      const crestY = geometry.positions[(c * geometry.rows + crestRow) * 3 + 1];
+      lowestBody = Math.min(lowestBody, y);
+      assert.ok(y < crestY - spec.minHeight * 0.5, "slope 行应明显低于峰线，前坡有足够高度承载岩带/雪坡");
+    }
+    assert.ok(lowestBody < 0, `z=${spec.z} 前坡最低行应落到 0 m 以下，实际 ${lowestBody.toFixed(2)}`);
+  }
+});
+
 test("远景山体剖面：多峰确定性、峰谷差明显且随峰数/层高变化", () => {
   const spec = { minHeight: 60, maxHeight: 108, seed: 0x1a2b3c, peaks: 4 };
   const samples: number[] = [];
