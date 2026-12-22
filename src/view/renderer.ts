@@ -46,7 +46,6 @@ const TERRAIN_MAX_Z = 1400;
 export const TERRAIN_STEP = 2;
 
 const SUN_OFFSET = new THREE.Vector3(-70, 140, -50);
-const SUN_DIRECTION = SUN_OFFSET.clone().normalize();
 
 export interface SunOffset {
   x: number;
@@ -848,8 +847,7 @@ export function landingCompressionForTimer(timer: number): number {
 export interface TerrainColorFactors {
   steep: number;
   ripple: number;
-  facing: number;
-  /** 压雪机纹理（沿坡向的细密平行条纹，0–1）。 */
+  /** 低频压雪带明暗（沿 x 方向缓慢起伏，0–1；高频条纹在法线贴图中）。 */
   groomed: number;
   /** 风吹雪脊（斜向脊状噪声，0–1，供中尺度雪面明暗/粗糙度使用）。 */
   sastrugi: number;
@@ -910,27 +908,28 @@ export function terrainGroomedBand(x: number, z: number): number {
   return 0.5 + 0.5 * Math.sin(xx * TERRAIN_GROOMED_BAND_FREQ + 0.18 * Math.sin(zz * 0.09));
 }
 
-/** 纯函数：雪面多频 FBM 起伏 + 低频压雪带 + 风吹雪脊 + 迎光/背光方向明暗（P0-1 / 专家意见 #2）。 */
-export function terrainColorFactors(x: number, z: number, nx: number, ny: number, nz: number): TerrainColorFactors {
-  const steep = clamp((1 - ny) * 2.6, 0, 1);
+/**
+ * 纯函数：雪面多频 FBM 起伏 + 低频压雪带 + 风吹雪脊明暗（P0-1 / 专家意见 #2）。
+ * 专家意见2 P1（方案 A）：不再烘焙固定太阳方向的迎光/背光项——天气会改变太阳高度，
+ * 顶点色里的固定方向明暗与实时方向光/阴影不一致；方向性光照交给 DirectionalLight、法线与阴影系统。
+ * ny 仅用于坡度（陡峭处混入岩色），非有限输入安全回落。
+ */
+export function terrainColorFactors(x: number, z: number, ny: number): TerrainColorFactors {
+  const safeNy = Number.isFinite(ny) ? ny : 1;
+  const steep = clamp((1 - safeNy) * 2.6, 0, 1);
   const fbm = snowSurfaceFbm(x, z, 3);
   const wave =
     0.55 * Math.sin(x * 0.08 + z * 0.05) +
     0.3 * Math.sin(x * 0.21 - z * 0.13) +
     0.15 * Math.sin(z * 0.37 + x * 0.19);
   const ripple = clamp(0.5 + 0.42 * wave + 0.16 * (fbm - 0.5), 0, 1);
-  const facing = clamp(nx * SUN_DIRECTION.x + ny * SUN_DIRECTION.y + nz * SUN_DIRECTION.z, 0, 1);
   const groomed = terrainGroomedBand(x, z);
   // 斜向风吹雪脊：沿 x 方向的频率高于 z 方向，形成拉长的脊状纹理；
   // 顶点色只保留低频（x 向最细晶格 ≈ 4.2 m ≥ 2×顶点间距），更细的脊线由法线贴图承担。
   const ridgeNoise = snowSurfaceFbm(x * 2.6 + 31.7, z * 1.6 - 17.2, 2);
   const sastrugi = clamp(1 - Math.abs(2 * ridgeNoise - 1), 0, 1);
-  const mix = clamp(
-    0.28 + 0.5 * ripple + 0.16 * facing - 0.15 * steep + 0.08 * (groomed - 0.5) + 0.05 * (sastrugi - 0.5),
-    0,
-    1,
-  );
-  return { steep, ripple, facing, groomed, sastrugi, mix };
+  const mix = clamp(0.28 + 0.5 * ripple - 0.15 * steep + 0.08 * (groomed - 0.5) + 0.05 * (sastrugi - 0.5), 0, 1);
+  return { steep, ripple, groomed, sastrugi, mix };
 }
 
 export function tileValueNoise(size: number, period: number, rng: () => number): Float32Array {
@@ -2233,7 +2232,6 @@ export class Renderer {
 
     const snowLight = new THREE.Color(STYLE.terrainSnowLight);
     const snowShade = new THREE.Color(STYLE.terrainSnowShade);
-    const snowCool = new THREE.Color(STYLE.terrainSnowCool);
     const rockTint = new THREE.Color(STYLE.terrainRockTint);
     const color = new THREE.Color();
 
@@ -2251,9 +2249,9 @@ export class Renderer {
         uvs[uv++] = (z - TERRAIN_MIN_Z) / (TERRAIN_MAX_Z - TERRAIN_MIN_Z);
 
         const n = normalAt(x, z, 1);
-        const factors = terrainColorFactors(x, z, n.nx, n.ny, n.nz);
+        // 专家意见2 P1 方案 A：顶点色不含固定太阳方向的迎光/背光项，方向性光照由方向光/法线/阴影负责。
+        const factors = terrainColorFactors(x, z, n.ny);
         color.copy(snowShade).lerp(snowLight, factors.mix);
-        color.lerp(snowCool, (1 - factors.facing) * 0.22);
         color.lerp(snowLight, factors.groomed * 0.05 + factors.sastrugi * 0.06);
         color.lerp(rockTint, factors.steep * 0.55);
         colors[p] = color.r;
@@ -2316,7 +2314,6 @@ export class Renderer {
     group.name = "terrain-skirts";
     const snowLight = new THREE.Color(STYLE.terrainSnowLight);
     const snowShade = new THREE.Color(STYLE.terrainSnowShade);
-    const snowCool = new THREE.Color(STYLE.terrainSnowCool);
     const rockTint = new THREE.Color(STYLE.terrainRockTint);
     const fogColor = new THREE.Color(STYLE.skyHorizon);
     const color = new THREE.Color();
@@ -2348,9 +2345,8 @@ export class Renderer {
           uvs[uv++] = (x - TERRAIN_MIN_X) / (TERRAIN_MAX_X - TERRAIN_MIN_X);
           uvs[uv++] = (z - TERRAIN_MIN_Z) / (TERRAIN_MAX_Z - TERRAIN_MIN_Z);
           const n = normalAt(x, z, 1);
-          const factors = terrainColorFactors(x, z, n.nx, n.ny, n.nz);
+          const factors = terrainColorFactors(x, z, n.ny);
           color.copy(snowShade).lerp(snowLight, factors.mix);
-          color.lerp(snowCool, (1 - factors.facing) * 0.22);
           color.lerp(snowLight, factors.groomed * 0.05 + factors.sastrugi * 0.06);
           color.lerp(rockTint, factors.steep * 0.55);
           color.lerp(fogColor, t);

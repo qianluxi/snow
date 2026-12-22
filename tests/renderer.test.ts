@@ -186,14 +186,14 @@ test("polePlantDue：仅接地且 edge 过零 ±0.05、间隔 ≥0.4 s 触发", 
   assert.equal(polePlantDue(0.0, 0.0, true, 5, -10), false);
 });
 
-test("terrainColorFactors：多频雪包与迎光项都在 [0,1] 且产生方向差异", () => {
+test("terrainColorFactors：多频雪包都在 [0,1] 且顶点色不再烘焙固定太阳方向（专家意见2 P1 方案A）", () => {
   let minMix = Infinity;
   let maxMix = -Infinity;
   for (let i = 0; i < 200; i++) {
     const x = -150 + i * 1.5;
     const z = 60 + i * 3;
-    const f = terrainColorFactors(x, z, 0, 1, 0);
-    for (const value of [f.steep, f.ripple, f.facing, f.groomed, f.sastrugi, f.mix]) {
+    const f = terrainColorFactors(x, z, 0.9);
+    for (const value of [f.steep, f.ripple, f.groomed, f.sastrugi, f.mix]) {
       assert.ok(Number.isFinite(value));
       assert.ok(value >= 0 && value <= 1);
     }
@@ -202,12 +202,16 @@ test("terrainColorFactors：多频雪包与迎光项都在 [0,1] 且产生方向
   }
   assert.ok(maxMix - minMix > 0.15, `雪面明暗混合范围应足够大，实际 ${minMix}..${maxMix}`);
 
-  const sun = { x: -70, y: 140, z: -50 };
-  const len = Math.hypot(sun.x, sun.y, sun.z);
-  const lit = terrainColorFactors(10, 100, sun.x / len, sun.y / len, sun.z / len);
-  const shade = terrainColorFactors(10, 100, -sun.x / len, -sun.y / len, -sun.z / len);
-  assert.ok(lit.facing > shade.facing);
-  assert.ok(lit.mix > shade.mix, "迎光面应比背光面更亮");
+  // 方案 A：顶点色不含固定迎光/背光项，方向性光照交给方向光/法线/阴影。
+  const factors = terrainColorFactors(10, 100, 0.9);
+  assert.ok(!("facing" in factors), "顶点色因子不应再包含固定太阳方向的迎光项");
+  assert.equal(terrainColorFactors.length, 3, "不再接受法线方向参数，只保留坡度 ny");
+  const source = readFileSync(new URL("../src/view/renderer.ts", import.meta.url), "utf8");
+  assert.ok(!source.includes("SUN_DIRECTION"), "不应再内置固定太阳方向常量");
+
+  // 坡度项仍随 ny 变化（陡峭处混入岩色），非有限输入安全回落。
+  assert.ok(terrainColorFactors(10, 100, 0.5).steep > terrainColorFactors(10, 100, 1).steep);
+  assert.equal(terrainColorFactors(10, 100, Number.NaN).steep, 0);
 });
 
 test("雪花运动方向与短线倾角：漂移分解确定、左右倾角对称且速度衰减", () => {
@@ -241,9 +245,9 @@ test("雪面 FBM 与风吹雪脊：确定、范围合法、非退化且有方向
   assert.ok(Number.isFinite(bad) && bad >= 0 && bad <= 1, "非有限坐标应安全回落");
   const samples = [0, 13.5, 27.1, 40.4, 58.8, 77.2, 91.6, 118.3].map((x) => snowSurfaceFbm(x, 123.4));
   assert.ok(Math.max(...samples) - Math.min(...samples) > 0.08, "FBM 应在空间中产生可见变化");
-  const f = terrainColorFactors(10, 100, 0, 1, 0);
+  const f = terrainColorFactors(10, 100, 1);
   assert.ok(Number.isFinite(f.sastrugi) && f.sastrugi >= 0 && f.sastrugi <= 1);
-  assert.ok(Math.abs(f.sastrugi - terrainColorFactors(10, 100, 0, 1, 0).sastrugi) < 1e-12);
+  assert.ok(Math.abs(f.sastrugi - terrainColorFactors(10, 100, 1).sastrugi) < 1e-12);
 });
 
 test("树雪/岩雪天气着色：白昼保持本色、黄昏偏暖、非法十六进制安全回落", () => {
@@ -307,7 +311,7 @@ test("顶点色压雪带限：波长 ≥ 4×顶点间距，高频条纹交给法
   );
 
   // 顶点色压雪项直接取自该低频带；高频压雪条纹只存在于法线/粗糙度贴图层。
-  assert.equal(terrainColorFactors(10, 100, 0, 1, 0).groomed, terrainGroomedBand(10, 100));
+  assert.equal(terrainColorFactors(10, 100, 1).groomed, terrainGroomedBand(10, 100));
   assert.equal(terrainGroomedBand(Number.NaN, Number.NaN), terrainGroomedBand(0, 0), "非有限输入安全回落");
   for (let i = 0; i < 50; i++) {
     const value = terrainGroomedBand(-150 + i * 6.3, 60 + i * 13.7);
