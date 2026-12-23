@@ -91,10 +91,10 @@ export function snowPackHeight(x: number, z: number): number {
   const t = Math.abs(safeX) / hw;
   const ax = Math.abs(safeX);
   const bank =
-    smoothstep(0.55, 0.95, t) * (1 - smoothstep(1.02, 1.55, t)) * 0.55 * snowBankWindFactor(safeZ);
-  // 低频雪包沿用基线幅度：材质层叠加细微风吹雪纹即可丰富雪面，避免物理高度场大改影响手感/基线。
+    smoothstep(0.55, 0.95, t) * (1 - smoothstep(1.02, 1.55, t)) * 0.5 * snowBankWindFactor(safeZ);
+  // 低频雪包沿用克制幅度：材质层叠加细微风吹雪纹即可丰富雪面，避免物理高度场大改影响手感/基线。
   const macro =
-    0.24 * Math.sin(safeZ * 0.016 + ax * 0.006) + 0.16 * Math.sin(safeZ * 0.027 - ax * 0.011 + 1.3);
+    0.22 * Math.sin(safeZ * 0.016 + ax * 0.006) + 0.15 * Math.sin(safeZ * 0.027 - ax * 0.011 + 1.3);
   return bank + macro;
 }
 
