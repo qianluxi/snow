@@ -9,7 +9,6 @@ import { mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {
   ADAPTIVE_DPR_WINDOW_FRAMES,
   adaptiveDprWindow,
-  isSoftwareRenderer,
   qualityProfile,
   type QualityProfile,
   type QualityTier,
@@ -40,7 +39,23 @@ import {
   treeVisualTilt,
   treeVisualWidth,
 } from "../world/geometry.ts";
-import { mulberry32, type Rock, type Tree, type World } from "../world/mountain.ts";
+import {
+  finishForestSpecs,
+  finishScenerySpecs,
+  mulberry32,
+  type FinishMound,
+  type Rock,
+  type Tree,
+  type World,
+} from "../world/mountain.ts";
+import {
+  POSTFX_CONFIG,
+  POSTFX_GRADE_FRAGMENT_SHADER,
+  POSTFX_GRADE_VERTEX_SHADER,
+  maskBackdropFromGtao,
+  postfxPassOrder,
+  resolvePostfxPlan,
+} from "./postfx.ts";
 
 export { resolveWeatherTokens } from "../style.ts";
 
@@ -2807,6 +2822,9 @@ export interface SnowTestTelemetry {
   quality: QualityTier;
   rendererInfo: string | null;
   gpuTimer: boolean;
+  forcePostfx: boolean;
+  postfxPasses: string[];
+  gtaoBackdropMasked: boolean;
   render: SnowRendererStats;
 }
 
@@ -3051,6 +3069,8 @@ export interface RendererOptions {
   time?: TimeOfDay;
   /** 天气系统：clear / flurries / storm。 */
   sky?: SkyWeather;
+  /** 软件渲染器上强制启用 high 档完整后处理（GTAO/Bloom），供命令行回归覆盖真机路径。 */
+  forcePostfx?: boolean;
 }
 
 export class Renderer {
@@ -3063,6 +3083,7 @@ export class Renderer {
   private readonly rendererInfo: string | null;
   private readonly timerQueryExt: DisjointTimerQueryExt | null;
   private readonly dprOverride: number | null;
+  private readonly forcePostfx: boolean;
 
   private readonly playerRoot: THREE.Group;
   private readonly playerBody: THREE.Group;
@@ -3091,6 +3112,8 @@ export class Renderer {
   private readonly tmpNormal = new THREE.Vector3();
   private composer: EffectComposer | null = null;
   private gradePass: ShaderPass | null = null;
+  private postfxPasses: string[] = [];
+  private gtaoBackdropMasked = false;
   private envTarget: THREE.WebGLRenderTarget | null = null;
 
   private readonly trailMesh: THREE.InstancedMesh;
@@ -3204,6 +3227,7 @@ export class Renderer {
     this.profile = qualityProfile(this.quality);
     this.snowCount = this.profile.snowCount;
     this.dprOverride = typeof options.dpr === "number" && Number.isFinite(options.dpr) ? options.dpr : null;
+    this.forcePostfx = options.forcePostfx === true;
 
     this.webgl = new THREE.WebGLRenderer({ antialias: !this.profile.postprocess, powerPreference: "high-performance" });
     this.webgl.setPixelRatio(this.effectivePixelRatio());
@@ -3475,6 +3499,8 @@ export class Renderer {
     this.scene.add(this.spray);
 
     if (this.profile.postprocess) {
+      const plan = resolvePostfxPlan(this.quality, this.rendererInfo, this.forcePostfx);
+      this.postfxPasses = postfxPassOrder(plan);
       const target = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, {
         type: THREE.HalfFloatType,
         samples: 4,
@@ -3482,75 +3508,55 @@ export class Renderer {
       this.composer = new EffectComposer(this.webgl, target);
       this.composer.setPixelRatio(this.webgl.getPixelRatio());
       this.composer.setSize(window.innerWidth, window.innerHeight);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
 
-      // 软件渲染器（swiftshader/llvmpipe）上 GTAO 会重绘整场景、Bloom 多级模糊，
-      // 无头冒烟会超时；仅对硬件 GPU 启用完整栈，软件路径保留调色/暗角/速度线。
-      if (!isSoftwareRenderer(this.rendererInfo)) {
-        const gtao = new GTAOPass(this.scene, this.camera, window.innerWidth, window.innerHeight);
-        gtao.updateGtaoMaterial({ radius: 0.35, samples: 16, thickness: 1, distanceExponent: 1 });
-        gtao.blendIntensity = 0.85;
-        this.composer.addPass(gtao);
-
-        const bloom = new UnrealBloomPass(
-          new THREE.Vector2(window.innerWidth, window.innerHeight),
-          0.3,
-          0.4,
-          0.9,
-        );
-        this.composer.addPass(bloom);
+      // 软件渲染器（swiftshader/llvmpipe）默认跳过 GTAO/Bloom（冒烟超时），
+      // --force-postfx / ?forcePostfx=1 可强制覆盖真机 high 后处理路径。
+      for (const passName of postfxPassOrder(plan)) {
+        if (passName === "render") {
+          this.composer.addPass(new RenderPass(this.scene, this.camera));
+        } else if (passName === "gtao") {
+          const gtao = new GTAOPass(this.scene, this.camera, window.innerWidth, window.innerHeight);
+          gtao.updateGtaoMaterial(plan.config.gtao);
+          gtao.setSceneClipBox(new THREE.Box3(new THREE.Vector3(-200, -560, -60), new THREE.Vector3(200, 80, 1450)));
+          gtao.blendIntensity = plan.config.gtaoBlendIntensity;
+          if (plan.excludeBackdropFromGtao) {
+            // 天空/远山不写入 GTAO 法线+深度缓冲，防止 AO 在天空与山脊边缘压出暗带。
+            this.gtaoBackdropMasked = maskBackdropFromGtao(
+              gtao as unknown as Parameters<typeof maskBackdropFromGtao>[0],
+              [this.skyDome, this.distantRange, ...this.ridgeMeshes, this.horizonGlow, this.ridgeMistLayer],
+            );
+          }
+          this.composer.addPass(gtao);
+        } else if (passName === "bloom") {
+          const bloom = new UnrealBloomPass(
+            new THREE.Vector2(window.innerWidth, window.innerHeight),
+            plan.config.bloom.strength,
+            plan.config.bloom.radius,
+            plan.config.bloom.threshold,
+          );
+          this.composer.addPass(bloom);
+        } else if (passName === "output") {
+          this.composer.addPass(new OutputPass());
+        } else if (passName === "grade") {
+          const grade = plan.config.grade;
+          const gradeShader = {
+            uniforms: {
+              tDiffuse: { value: null },
+              lift: { value: new THREE.Vector3(...grade.lift) },
+              gain: { value: new THREE.Vector3(...grade.gain) },
+              saturation: { value: grade.saturation },
+              contrast: { value: grade.contrast },
+              vignette: { value: grade.vignette },
+              speedLine: { value: 0 },
+              aspect: { value: window.innerWidth / window.innerHeight },
+            },
+            vertexShader: POSTFX_GRADE_VERTEX_SHADER,
+            fragmentShader: POSTFX_GRADE_FRAGMENT_SHADER,
+          };
+          this.gradePass = new ShaderPass(gradeShader);
+          this.composer.addPass(this.gradePass);
+        }
       }
-
-      const gradeShader = {
-        uniforms: {
-          tDiffuse: { value: null },
-          lift: { value: new THREE.Vector3(0.98, 1.0, 1.03) },
-          gain: { value: new THREE.Vector3(1.03, 1.0, 0.97) },
-          saturation: { value: 1.05 },
-          contrast: { value: 1.03 },
-          vignette: { value: 0.16 },
-          speedLine: { value: 0 },
-          aspect: { value: window.innerWidth / window.innerHeight },
-        },
-        vertexShader: `
-          varying vec2 vUv;
-          void main() {
-            vUv = uv;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
-        fragmentShader: `
-          uniform sampler2D tDiffuse;
-          uniform vec3 lift;
-          uniform vec3 gain;
-          uniform float saturation;
-          uniform float contrast;
-          uniform float vignette;
-          uniform float speedLine;
-          uniform float aspect;
-          varying vec2 vUv;
-          void main() {
-            vec4 tex = texture2D(tDiffuse, vUv);
-            vec3 color = tex.rgb * gain + lift - 1.0;
-            float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-            color = mix(vec3(luma), color, saturation);
-            color = (color - 0.5) * contrast + 0.5;
-            vec2 centered = vUv - 0.5;
-            centered.x *= aspect;
-            float dist = length(centered);
-            float vig = smoothstep(0.35, 0.95, dist);
-            color *= 1.0 - vignette * vig;
-            float angle = atan(centered.y, centered.x);
-            float streak = 0.5 + 0.5 * sin(angle * 46.0);
-            float radial = smoothstep(0.42, 0.92, dist);
-            color += speedLine * streak * radial * vec3(0.85, 0.93, 1.0);
-            gl_FragColor = vec4(max(color, vec3(0.0)), tex.a);
-          }
-        `,
-      };
-      this.gradePass = new ShaderPass(gradeShader);
-      this.composer.addPass(this.gradePass);
-      this.composer.addPass(new OutputPass());
     }
 
     this.applyWeather(this.weatherCurrent);
@@ -5305,7 +5311,7 @@ export class Renderer {
     }
     if (this.gradePass) {
       const speed = Math.hypot(state.vx, state.vz);
-      this.gradePass.uniforms.speedLine.value = clamp((speed - 20) / 24, 0, 1) * 0.12;
+      this.gradePass.uniforms.speedLine.value = clamp((speed - 20) / 24, 0, 1) * POSTFX_CONFIG.grade.speedLineMax;
       this.gradePass.uniforms.aspect.value = this.camera.aspect;
     }
   }
@@ -5382,6 +5388,9 @@ export class Renderer {
       quality: this.quality,
       rendererInfo: this.rendererInfo,
       gpuTimer: this.timerQueryExt !== null,
+      forcePostfx: this.forcePostfx,
+      postfxPasses: [...this.postfxPasses],
+      gtaoBackdropMasked: this.gtaoBackdropMasked,
       render: {
         calls: info.render.calls,
         triangles: info.render.triangles,

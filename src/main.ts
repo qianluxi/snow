@@ -73,6 +73,7 @@ const renderer = new Renderer(app, world, {
   time: skySelection.time,
   sky: skySelection.weather,
   dpr: dprOverride,
+  forcePostfx: readQuery("forcePostfx") === "1",
 });
 const hud = new Hud(hudRoot);
 const touch = new TouchControls(hudRoot, { force: readQuery("touch") === "1" });
