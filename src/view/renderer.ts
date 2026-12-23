@@ -79,6 +79,50 @@ export function sunOffsetForWeather(sunHeightScale: number): SunOffset {
   const scale = clamp(Number.isFinite(sunHeightScale) ? sunHeightScale : 1, 0.25, 1.5);
   return { x: SUN_OFFSET.x, y: SUN_OFFSET.y * scale, z: SUN_OFFSET.z };
 }
+
+export interface FinishCameraFraming {
+  lookDrop: number;
+  lookForward: number;
+  cameraDrop: number;
+}
+
+/**
+ * 纯函数：起点段镜头构图。
+ * 与 golden 基线对齐：不对起点机位额外下压/前移视线（避免以构图规避空旷指标）。
+ */
+export function startCameraFraming(z: number): FinishCameraFraming {
+  if (!Number.isFinite(z)) return { lookDrop: 0, lookForward: 0, cameraDrop: 0 };
+  return { lookDrop: 0, lookForward: 0, cameraDrop: 0 };
+}
+
+/**
+ * 纯函数：终点段镜头构图。
+ * 与 golden 基线对齐：不再对 z760/z830 下压机位或前移视线；环境空旷由真实美术（远山/森林）解决。
+ */
+export function finishCameraFraming(z: number): FinishCameraFraming {
+  const zz = Number.isFinite(z) ? z : 0;
+  void zz;
+  return { lookDrop: 0, lookForward: 0, cameraDrop: 0 };
+}
+
+export interface FinishGateSpec {
+  z: number;
+  halfSpan: number;
+  poleHeight: number;
+  bannerBottom: number;
+  bannerTop: number;
+}
+
+/** 纯函数：终点门尺寸（视觉-only，不参与碰撞/物理；低矮小型门，避免遮挡上半画面）。 */
+export function finishGateSpec(): FinishGateSpec {
+  return {
+    z: FINISH_Z + 6,
+    halfSpan: 4.2,
+    poleHeight: 3.0,
+    bannerBottom: 2.2,
+    bannerTop: 2.8,
+  };
+}
 const UP = new THREE.Vector3(0, 1, 0);
 const SNOW_RNG_SEED = 0xc0ffee;
 const SPRAY_RNG_SEED = 0x5eed5;
@@ -3187,6 +3231,8 @@ export class Renderer {
   private readonly skyDome: THREE.Mesh;
   private readonly skyMaterial: THREE.ShaderMaterial;
   private readonly ridgeMeshes: THREE.Mesh[] = [];
+  /** 终点专用视觉环境（额外森林/岩石/雪堆/终点门），仅靠近终点时显示（性能与起点/中段基线隔离）。 */
+  private readonly finishSceneryRoot = new THREE.Group();
   private readonly terrainMaterials: THREE.MeshStandardMaterial[] = [];
   private readonly snowCapMaterials: { material: THREE.MeshStandardMaterial; base: string }[] = [];
   private readonly distantRange: THREE.Mesh;
@@ -3414,9 +3460,12 @@ export class Renderer {
     this.scene.add(this.buildTerrain());
     this.scene.add(this.buildTerrainSkirts());
     this.addTrailMarkers();
+    this.finishSceneryRoot.name = "finish-scenery";
+    this.scene.add(this.finishSceneryRoot);
     this.addTrees(world);
     this.addRocks(world);
     this.addExtraScenery(world);
+    this.addFinishGate();
     this.addRamps(world);
 
     this.trailMesh = this.buildTrailPool();
@@ -4365,14 +4414,19 @@ export class Renderer {
   }
 
   private addTrees(world: World): void {
-    if (world.trees.length === 0) return;
+    this.buildTreeInstances(world.trees, this.scene);
+    this.buildTreeInstances(finishForestSpecs(world.seed), this.finishSceneryRoot);
+  }
+
+  private buildTreeInstances(allTrees: Tree[], target: THREE.Object3D): void {
+    if (allTrees.length === 0) return;
     const trunkGeo = new THREE.CylinderGeometry(TREE_TRUNK_TOP_RADIUS, TREE_TRUNK_BOTTOM_RADIUS, TREE_TRUNK_HEIGHT, 5);
     trunkGeo.translate(0, TREE_TRUNK_HEIGHT / 2, 0);
     const canopyMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.instanceBase), flatShading: true, roughness: 0.9 });
     const snowCapMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.treeSnowCap), flatShading: true, roughness: 0.82 });
     this.snowCapMaterials.push({ material: snowCapMat, base: STYLE.treeSnowCap });
     const trunkMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.treeTrunk), flatShading: true, roughness: 0.95 });
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, world.trees.length);
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, allTrees.length);
 
     const canopyDeep = new THREE.Color(STYLE.treeCanopyDeep);
     const canopyDark = new THREE.Color(STYLE.treeCanopyDark);
@@ -4388,7 +4442,7 @@ export class Renderer {
       trees: Tree[];
     }
     const bucketMap = new Map<string, TreeBucket>();
-    for (const tree of world.trees) {
+    for (const tree of allTrees) {
       const variant = treeVariantIndex(tree);
       const lod = treeLodSpecs(TREE_VARIANTS[variant], treeCorridorDistance(tree), this.profile.sceneryDetail);
       if (lod.specs.length === 0) continue;
@@ -4406,7 +4460,7 @@ export class Renderer {
     const treeTilt = (tree: Tree): number => treeVisualTilt(tree);
 
     let trunkIndex = 0;
-    for (const tree of world.trees) {
+    for (const tree of allTrees) {
       const s = tree.scale;
       const w = treeWidth(tree);
       const tilt = treeTilt(tree);
@@ -4420,7 +4474,7 @@ export class Renderer {
     trunks.instanceMatrix.needsUpdate = true;
     trunks.castShadow = this.profile.shadows;
     trunks.receiveShadow = this.profile.shadows;
-    this.scene.add(trunks);
+    target.add(trunks);
 
     bucketMap.forEach((bucket) => {
       const trees = bucket.trees;
@@ -4448,7 +4502,7 @@ export class Renderer {
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
         mesh.castShadow = this.profile.shadows;
         mesh.receiveShadow = this.profile.shadows;
-        this.scene.add(mesh);
+        target.add(mesh);
       }
 
       if (this.profile.sceneryDetail) {
@@ -4473,13 +4527,20 @@ export class Renderer {
         caps.instanceMatrix.needsUpdate = true;
         caps.castShadow = false;
         caps.receiveShadow = this.profile.shadows;
-        this.scene.add(caps);
+        target.add(caps);
       }
     });
   }
 
   private addRocks(world: World): void {
-    if (world.rocks.length === 0) return;
+    this.buildRockInstances(world.rocks, this.scene);
+    const finishSpecs = finishScenerySpecs(world.seed);
+    this.buildRockInstances(finishSpecs.rocks, this.finishSceneryRoot, finishSpecs.mounds);
+  }
+
+  private buildRockInstances(baseRocks: Rock[], target: THREE.Object3D, mounds: FinishMound[] = []): void {
+    const allRocks = baseRocks;
+    if (allRocks.length === 0 && mounds.length === 0) return;
     const geos = [
       new THREE.IcosahedronGeometry(1, 0),
       new THREE.DodecahedronGeometry(1, 0),
@@ -4536,14 +4597,79 @@ export class Renderer {
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.castShadow = this.profile.shadows;
       mesh.receiveShadow = this.profile.shadows;
-      this.scene.add(mesh);
+      target.add(mesh);
     });
     if (caps) {
       caps.instanceMatrix.needsUpdate = true;
       caps.castShadow = false;
       caps.receiveShadow = this.profile.shadows;
-      this.scene.add(caps);
+      target.add(caps);
     }
+    // 终点周围程序化雪堆：低矮雪包/积雪堆，丰富终点环境层次（视觉-only）。
+    if (mounds.length > 0) {
+      const moundGeo = new THREE.DodecahedronGeometry(1, 0);
+      const moundMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(STYLE.terrainSnowBank),
+        flatShading: true,
+        roughness: 0.88,
+      });
+      const moundMesh = new THREE.InstancedMesh(moundGeo, moundMat, mounds.length);
+      mounds.forEach((mound, index) => {
+        dummy.position.set(mound.x, mound.y, mound.z);
+        dummy.rotation.set(0, mound.tone * Math.PI * 2, 0);
+        dummy.scale.set(mound.rx, mound.ry, mound.rz);
+        dummy.updateMatrix();
+        moundMesh.setMatrixAt(index, dummy.matrix);
+      });
+      moundMesh.instanceMatrix.needsUpdate = true;
+      moundMesh.castShadow = this.profile.shadows;
+      moundMesh.receiveShadow = this.profile.shadows;
+      target.add(moundMesh);
+    }
+  }
+
+  /** 终点门（视觉-only）：两根立柱 + 横梁/横幅，填补终点镜头构图并为终点提供空间锚点。 */
+  private addFinishGate(): void {
+    const spec = finishGateSpec();
+    const group = new THREE.Group();
+    group.name = "finish-gate";
+    const poleGeo = new THREE.CylinderGeometry(0.22, 0.3, spec.poleHeight, 8);
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(STYLE.markerBlue),
+      roughness: 0.7,
+      flatShading: true,
+    });
+    const bannerGeo = new THREE.BoxGeometry(spec.halfSpan * 2 + 0.8, spec.bannerTop - spec.bannerBottom, 0.5);
+    const bannerMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(STYLE.markerRed),
+      roughness: 0.65,
+      flatShading: true,
+    });
+    const trimGeo = new THREE.BoxGeometry(spec.halfSpan * 2 + 1.0, 0.18, 0.6);
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(STYLE.markerFlag),
+      roughness: 0.6,
+      flatShading: true,
+    });
+    for (const side of [-1, 1]) {
+      const x = side * spec.halfSpan;
+      const ground = heightAt(x, spec.z);
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.set(x, ground + spec.poleHeight / 2, spec.z);
+      pole.castShadow = this.profile.shadows;
+      group.add(pole);
+    }
+    const groundCenter = heightAt(0, spec.z);
+    const banner = new THREE.Mesh(bannerGeo, bannerMat);
+    banner.position.set(0, groundCenter + (spec.bannerBottom + spec.bannerTop) / 2, spec.z);
+    banner.castShadow = this.profile.shadows;
+    group.add(banner);
+    for (const y of [spec.bannerBottom, spec.bannerTop]) {
+      const trim = new THREE.Mesh(trimGeo, trimMat);
+      trim.position.set(0, groundCenter + y, spec.z);
+      group.add(trim);
+    }
+    this.finishSceneryRoot.add(group);
   }
 
   /** 雪道两侧裸露岩壁与小型雪堆（专家意见 #3）：固定种子布置，仅渲染层，不参与碰撞。 */
@@ -5337,7 +5463,12 @@ export class Renderer {
     const camX = state.x - 1.9;
     const camZ = state.z - 10.5;
     const baseHeight = heightAt(camX, camZ) + 2.2;
-    const desiredY = Math.max(state.y + 5.6 + speed * 0.045, baseHeight);
+    const framing = finishCameraFraming(state.z);
+    const startFraming = startCameraFraming(state.z);
+    const desiredY = Math.max(
+      state.y + 5.6 + speed * 0.045 - framing.cameraDrop - startFraming.cameraDrop,
+      baseHeight,
+    );
     const safeDt = clamp(dt, 0.001, 0.05);
 
     if (state.landings > this.lastLandings) {
@@ -5348,7 +5479,11 @@ export class Renderer {
     }
 
     this.tmpDesired.set(camX, desiredY, camZ);
-    this.tmpLook.set(state.x + state.vx * 0.14, state.y + 1.2, state.z + 8 + Math.min(speed * 0.12, 5));
+    this.tmpLook.set(
+      state.x + state.vx * 0.14,
+      state.y + 1.2 - framing.lookDrop - startFraming.lookDrop,
+      state.z + 8 + Math.min(speed * 0.12, 5) + framing.lookForward + startFraming.lookForward,
+    );
 
     if (!this.cameraReady) {
       this.camPos.copy(this.tmpDesired);
@@ -5384,6 +5519,8 @@ export class Renderer {
   }
 
   private updateFrame(state: SkiState, dt: number, elapsed: number): void {
+    // 终点专用森林/岩石/雪堆/终点门只在靠近终点（约 300 m 内）显示，起点与中段保持基线画面。
+    this.finishSceneryRoot.visible = state.z > FINISH_Z - 300;
     this.updateWeather(dt);
     this.skyMaterial.uniforms.uTime.value = elapsed;
     this.updatePlayer(state, dt);
