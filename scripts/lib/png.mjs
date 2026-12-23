@@ -81,9 +81,136 @@ export function decodePng(input) {
   return { width, height, channels, data: out };
 }
 
+/** 区域划分（归一化坐标，专家意见4 四：天空/远山、雪坡、骑手、森林/障碍物独立检测）。 */
+export const REGION_DEFS = Object.freeze({
+  skyMountains: Object.freeze([{ x0: 0, y0: 0, x1: 1, y1: 0.36 }]),
+  slope: Object.freeze([{ x0: 0.08, y0: 0.36, x1: 0.92, y1: 0.8 }]),
+  rider: Object.freeze([{ x0: 0.3, y0: 0.55, x1: 0.7, y1: 0.98 }]),
+  forest: Object.freeze([
+    { x0: 0, y0: 0.22, x1: 0.32, y1: 0.78 },
+    { x0: 0.68, y0: 0.22, x1: 1, y1: 0.78 },
+  ]),
+});
+
+function lumaAt(image, pixelIndex) {
+  const base = pixelIndex * image.channels;
+  const r = image.data[base];
+  const g = image.data[base + 1];
+  const b = image.data[base + 2];
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+function ssimFromSums(n, sumA, sumB, sumA2, sumB2, sumAB) {
+  if (n <= 0) return 1;
+  const meanA = sumA / n;
+  const meanB = sumB / n;
+  const varA = Math.max(0, sumA2 / n - meanA * meanA);
+  const varB = Math.max(0, sumB2 / n - meanB * meanB);
+  const cov = sumAB / n - meanA * meanB;
+  const c1 = 6.5025;
+  const c2 = 58.5225;
+  return ((2 * meanA * meanB + c1) * (2 * cov + c2)) / ((meanA * meanA + meanB * meanB + c1) * (varA + varB + c2));
+}
+
+/**
+ * 纯函数：全局结构相似性 SSIM（0–1，按亮度均值/方差/协方差计算，专家意见4 四）。
+ */
+export function computeSsim(a, b) {
+  if (a.width !== b.width || a.height !== b.height) {
+    throw new Error(`尺寸不一致：${a.width}x${a.height} vs ${b.width}x${b.height}`);
+  }
+  const pixels = a.width * a.height;
+  let sumA = 0;
+  let sumB = 0;
+  let sumA2 = 0;
+  let sumB2 = 0;
+  let sumAB = 0;
+  for (let p = 0; p < pixels; p++) {
+    const la = lumaAt(a, p);
+    const lb = lumaAt(b, p);
+    sumA += la;
+    sumB += lb;
+    sumA2 += la * la;
+    sumB2 += lb * lb;
+    sumAB += la * lb;
+  }
+  return ssimFromSums(pixels, sumA, sumB, sumA2, sumB2, sumAB);
+}
+
+/** 纯函数：在给定归一化矩形集内计算像素差与 SSIM。 */
+function regionMetrics(a, b, rects, pixelThreshold) {
+  const width = a.width;
+  const height = a.height;
+  const stepA = a.channels;
+  const stepB = b.channels;
+  let pixels = 0;
+  let diffSum = 0;
+  let changed = 0;
+  let maxDiff = 0;
+  let sumA = 0;
+  let sumB = 0;
+  let sumA2 = 0;
+  let sumB2 = 0;
+  let sumAB = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let inside = false;
+      for (const rect of rects) {
+        const px = (x + 0.5) / width;
+        const py = (y + 0.5) / height;
+        if (px >= rect.x0 && px <= rect.x1 && py >= rect.y0 && py <= rect.y1) {
+          inside = true;
+          break;
+        }
+      }
+      if (!inside) continue;
+      const p = y * width + x;
+      const ia = p * stepA;
+      const ib = p * stepB;
+      const dr = Math.abs(a.data[ia] - b.data[ib]);
+      const dg = Math.abs(a.data[ia + 1] - b.data[ib + 1]);
+      const db = Math.abs(a.data[ia + 2] - b.data[ib + 2]);
+      const max = Math.max(dr, dg, db);
+      diffSum += dr + dg + db;
+      if (max > pixelThreshold) changed += 1;
+      if (max > maxDiff) maxDiff = max;
+      const la = lumaAt(a, p);
+      const lb = lumaAt(b, p);
+      sumA += la;
+      sumB += lb;
+      sumA2 += la * la;
+      sumB2 += lb * lb;
+      sumAB += la * lb;
+      pixels += 1;
+    }
+  }
+  return {
+    pixels,
+    meanAbsDiff: pixels > 0 ? diffSum / (pixels * 3) : 0,
+    changedRatio: pixels > 0 ? changed / pixels : 0,
+    maxDiff,
+    ssim: ssimFromSums(pixels, sumA, sumB, sumA2, sumB2, sumAB),
+  };
+}
+
+/**
+ * 纯函数：按区域比较两张同尺寸截图（专家意见4 四：至少区分天空/远山、雪坡、骑手、森林）。
+ * 返回 { skyMountains, slope, rider, forest }，每区含 meanAbsDiff/changedRatio/maxDiff/ssim/pixels。
+ */
+export function comparePngRegions(a, b, pixelThreshold = 24) {
+  if (a.width !== b.width || a.height !== b.height) {
+    throw new Error(`尺寸不一致：${a.width}x${a.height} vs ${b.width}x${b.height}`);
+  }
+  const out = {};
+  for (const [name, rects] of Object.entries(REGION_DEFS)) {
+    out[name] = regionMetrics(a, b, rects, pixelThreshold);
+  }
+  return out;
+}
+
 /**
  * 纯函数：比较两张同尺寸截图（按 RGB 通道，忽略 alpha）。
- * 返回 { meanAbsDiff (0–255), changedRatio (任一通道差 > pixelThreshold 的像素占比), maxDiff, pixels }。
+ * 返回 { meanAbsDiff (0–255), changedRatio (任一通道差 > pixelThreshold 的像素占比), maxDiff, ssim, pixels }。
  */
 export function comparePngImages(a, b, pixelThreshold = 24) {
   if (a.width !== b.width || a.height !== b.height) {
@@ -93,6 +220,11 @@ export function comparePngImages(a, b, pixelThreshold = 24) {
   let diffSum = 0;
   let changed = 0;
   let maxDiff = 0;
+  let sumA = 0;
+  let sumB = 0;
+  let sumA2 = 0;
+  let sumB2 = 0;
+  let sumAB = 0;
   const stepA = a.channels;
   const stepB = b.channels;
   for (let p = 0; p < pixels; p++) {
@@ -105,11 +237,19 @@ export function comparePngImages(a, b, pixelThreshold = 24) {
     const max = Math.max(dr, dg, db);
     if (max > pixelThreshold) changed += 1;
     if (max > maxDiff) maxDiff = max;
+    const la = lumaAt(a, p);
+    const lb = lumaAt(b, p);
+    sumA += la;
+    sumB += lb;
+    sumA2 += la * la;
+    sumB2 += lb * lb;
+    sumAB += la * lb;
   }
   return {
     pixels,
     meanAbsDiff: diffSum / (pixels * 3),
     changedRatio: changed / pixels,
     maxDiff,
+    ssim: ssimFromSums(pixels, sumA, sumB, sumA2, sumB2, sumAB),
   };
 }

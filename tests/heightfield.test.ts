@@ -9,6 +9,7 @@ import {
   sampleProfile,
   sideHeight,
   slopeDegAt,
+  snowPackHeight,
 } from "../src/sim/heightfield.ts";
 import { FINISH_Z, PLATFORM_END } from "../src/config.ts";
 
@@ -85,4 +86,33 @@ test("法线单位化、剖面采样一致且高度确定", () => {
     assert.ok(sample.slopeDeg > 0);
   }
   assert.equal(heightAt(12.5, 345.25), heightAt(12.5, 345.25));
+});
+
+test("雪道横向起伏与两侧雪堆进入物理高度场，渲染与 heightAt/normalAt 保持一致（专家意见4 二-4）", () => {
+  const z = 415;
+  const hw = corridorHalfWidth(z);
+  const center = snowPackHeight(0, z);
+  assert.ok(Math.abs(center) <= 0.45, "雪道中心仅保留柔和低频雪包，不应隆起成障碍");
+  assert.ok(snowPackHeight(hw * 0.95, z) > center + 0.4, "雪道边缘应有明显积雪抬升");
+  assert.ok(snowPackHeight(hw * 1.6, z) < snowPackHeight(hw * 0.95, z), "越过雪道外缘积雪堆应回落");
+  assert.ok(Math.abs(snowPackHeight(hw * 0.7, z) - snowPackHeight(-hw * 0.7, z)) < 1e-12, "横向起伏应左右对称");
+  assert.ok(Number.isFinite(snowPackHeight(Number.NaN, Number.NaN)));
+  for (let zz = 95; zz <= 830; zz += 35) {
+    const half = corridorHalfWidth(zz);
+    for (const t of [0, 0.4, 0.75, 0.95, 1.2, 2]) {
+      assert.ok(Math.abs(snowPackHeight(half * t, zz)) <= 0.96, "雪包/雪堆幅度应有界，保持滑雪手感");
+    }
+  }
+  // heightAt 在 z>PLATFORM_END+40 时 shapingScale=1，应完整包含雪堆项，保证渲染网格与物理一致。
+  const expected = baseHeight(z) + sideHeight(hw * 0.95, z) + detailHeight(hw * 0.95, z) + snowPackHeight(hw * 0.95, z);
+  assert.ok(Math.abs(heightAt(hw * 0.95, z) - expected) < 1e-9, "渲染地形使用的高度应与雪堆一致");
+  assert.ok(Math.abs(heightAt(0, z) - (baseHeight(z) + sideHeight(0, z) + detailHeight(0, z) + center)) < 1e-9);
+  const n = normalAt(hw * 0.95, z);
+  assert.ok(Math.abs(Math.hypot(n.nx, n.ny, n.nz) - 1) < 1e-9);
+  assert.ok(n.ny > 0);
+  // 出发平台仍完全平坦（不破坏起点手感与原测试约定）。
+  for (const zz of [-5, 20, PLATFORM_END]) {
+    assert.equal(heightAt(0, zz), 0);
+    assert.equal(heightAt(25, zz), 0);
+  }
 });

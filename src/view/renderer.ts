@@ -218,15 +218,18 @@ export const SKY_FRAGMENT_SHADER = `
     vec3 col = mix(uHorizon, uZenith, pow(up, 0.85));
     col = mix(col, uNadir, smoothstep(0.0, 0.35, -h));
 
-    // 2) 柔和太阳光晕：宽晕 + 窄核，叠加低空太阳方向散射。
+    // 2) 柔和太阳光晕：宽晕 + 窄核 + 低空大气散射，太阳附近辉光更集中、远景天空层次更明确。
     vec3 sunDir = normalize(uSunDir);
     float s = max(dot(dir, sunDir), 0.0);
-    float halo = pow(s, 6.0) * 0.34 + pow(s, 48.0) * 0.2;
+    float halo = pow(s, 6.0) * 0.34 + pow(s, 40.0) * 0.22 + pow(s, 3.0) * 0.08;
     col += uSunColor * halo * uSunStrength;
     float lowSky = 1.0 - smoothstep(0.0, 0.5, abs(h));
-    col = mix(col, uSunColor, pow(s, 2.5) * lowSky * 0.1 * uSunStrength);
+    col = mix(col, uSunColor, pow(s, 2.5) * lowSky * 0.14 * uSunStrength);
+    vec3 scatter = mix(uHorizon, uSunColor, 0.35);
+    col += scatter * pow(1.0 - max(h, 0.0), 3.0) * 0.05 * uSunStrength;
 
-    // 3) 高空薄云：方向投影到高空平面做 2D FBM；只在地平线以上，低空与地平线处羽化淡出。
+    // 3) 高空薄云：方向投影到高空平面做 2D FBM；主云层 + 不同方向/尺度的细长卷云，
+    // 卷云只在高空带保留，压低总体覆盖以保留大块干净天空。
     if (h > 0.015) {
       vec2 uv = dir.xz / (h + 0.18) * 1.6 + vec2(uTime * 0.006, uTime * 0.0024);
       float n = cloudFbm(uv) * 0.75 + cloudFbm(uv * 2.1 + vec2(4.7, -2.3)) * 0.25;
@@ -236,7 +239,15 @@ export const SKY_FRAGMENT_SHADER = `
       float fade = smoothstep(0.015, 0.22, h) * (1.0 - smoothstep(0.72, 1.0, h) * 0.3);
       float lit = 0.55 + 0.45 * pow(max(dot(dir, sunDir), 0.0), 2.0);
       vec3 cloudCol = mix(uCloudShade, uCloudColor, clamp(lit + (n - 0.52) * 0.7, 0.0, 1.0));
-      col = mix(col, cloudCol, cloud * fade * 0.68);
+      col = mix(col, cloudCol, cloud * fade * 0.62);
+      vec2 uvCirrus =
+        vec2(dir.x * 0.55 + dir.z * 0.32, dir.z * 0.18 - dir.x * 0.24) / (h + 0.24) * 2.2 +
+        vec2(uTime * 0.0032, uTime * 0.0011);
+      float cirrusNoise = cloudFbm(uvCirrus * vec2(1.0, 2.4) + vec2(11.3, -3.7));
+      float cirrus = smoothstep(0.61 - uCloudCover * 0.12, 0.86 - uCloudCover * 0.08, cirrusNoise);
+      float cirrusFade = smoothstep(0.16, 0.42, h) * (1.0 - smoothstep(0.82, 1.0, h) * 0.5);
+      float cirrusLit = 0.6 + 0.4 * pow(max(dot(dir, sunDir), 0.0), 1.5);
+      col = mix(col, mix(uCloudShade, uCloudColor, cirrusLit), cirrus * cirrusFade * 0.34);
     }
 
     gl_FragColor = vec4(col, 1.0);
@@ -460,6 +471,15 @@ export function ridgeHeightAt(x: number, spec: RidgeProfileSpec, halfWidth = RID
 
 /** snowSurfaceFbm 内部坐标缩放（用于把输入倍率换算成噪声波长）。 */
 const FBM_COORD_SCALE = 0.045;
+/** snowSurfaceFbm 相邻倍频坐标倍率。 */
+const FBM_OCTAVE_LACUNARITY = 2.03;
+
+/** 纯函数：snowSurfaceFbm(coord * frequency, ..., octaves) 的最细倍频世界波长（m）。 */
+export function snowFbmFinestWavelength(frequency: number, octaves = 3): number {
+  if (!Number.isFinite(frequency) || frequency <= 0) return 0;
+  const count = Math.max(1, Math.floor(Number.isFinite(octaves) ? octaves : 1));
+  return 1 / (frequency * FBM_COORD_SCALE * Math.pow(FBM_OCTAVE_LACUNARITY, count - 1));
+}
 /** 裸岩噪声横向输入倍率（专家意见2 三-1）。 */
 const RIDGE_ROCK_FREQ = 2.2;
 /** 悬崖噪声横向输入倍率（专家意见2 三-1）。 */
@@ -716,6 +736,31 @@ export const DISTANT_RANGE: DistantRangeSpec = {
   seed: 0x4d2a17,
 };
 
+/** 远景网格横向间距（m）。 */
+export const DISTANT_GRID_SPACING = (DISTANT_RANGE.maxX - DISTANT_RANGE.minX) / (DISTANT_RANGE.columns - 1);
+/** 几何噪声最低波长相对网格间距的倍数（专家意见4 三-问题1：λ_min ≥ 4Δx，避免欠采样混叠）。 */
+export const DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR = 4;
+/**
+ * 远景几何高度场只保留网格可靠表达的大/中尺度分量（专家意见4 三-问题1）。
+ * 所有分量最细波长均 ≥ 4×15 m；更细的岩石/雪脊交给片元细节 Shader。
+ */
+export const DISTANT_GEOMETRY_NOISE = {
+  large: { fx: 0.085, fz: 0.085, octaves: 3, amp: 86 },
+  ridged: { fx: 0.14, fz: 0.07, octaves: 2, amp: 104 },
+  mid: { fx: 0.12, fz: 0.1, octaves: 2, amp: 50 },
+} as const;
+
+/** 纯函数：远景几何噪声分量中的最小世界波长（m）。 */
+export function distantGeometryMinNoiseWavelength(): number {
+  let min = Number.POSITIVE_INFINITY;
+  for (const layer of Object.values(DISTANT_GEOMETRY_NOISE)) {
+    for (const frequency of [layer.fx, layer.fz]) {
+      min = Math.min(min, snowFbmFinestWavelength(frequency, layer.octaves));
+    }
+  }
+  return Number.isFinite(min) ? min : 0;
+}
+
 /** 主峰列（沿蜿蜒后的 x 坐标：峰心、高度 m、半宽 m），峰谷交错构成山脉骨架。 */
 const DISTANT_PEAKS: readonly (readonly [number, number, number])[] = [
   [-980, 145, 220],
@@ -746,19 +791,24 @@ export function distantMountainHeight(x: number, z: number): number {
     const d = Math.abs(u - center) / width;
     if (d < 1) base = Math.max(base, height * Math.pow(1 - d, 1.2));
   }
-  // 多尺度二维噪声：大尺度山体起伏、中尺度岩脊/沟壑（ridged noise）、小尺度岩石雪面变化。
-  const large = snowSurfaceFbm(cx * 0.13 + 5.1, cz * 0.13 - 2.4, 3) - 0.5;
-  const ridgedRaw = snowSurfaceFbm(cx * 0.34 + 17.3, cz * 0.16 + 3.9, 3);
+  // 多尺度二维噪声（专家意见4 三-问题1）：只保留网格可稳定采样的大/中尺度地形变化，
+  // 最细波长 ≥ 4×网格间距（≈63 m）；更细岩石、雪脊与凹凸交给远景片元细节 Shader。
+  const large =
+    snowSurfaceFbm(cx * DISTANT_GEOMETRY_NOISE.large.fx + 5.1, cz * DISTANT_GEOMETRY_NOISE.large.fz - 2.4, DISTANT_GEOMETRY_NOISE.large.octaves) - 0.5;
+  const ridgedRaw = snowSurfaceFbm(
+    cx * DISTANT_GEOMETRY_NOISE.ridged.fx + 17.3,
+    cz * DISTANT_GEOMETRY_NOISE.ridged.fz + 3.9,
+    DISTANT_GEOMETRY_NOISE.ridged.octaves,
+  );
   const ridged = 1 - Math.abs(2 * ridgedRaw - 1);
-  const mid = snowSurfaceFbm(cx * 0.78 + 2.7, cz * 0.6 - 6.1, 2) - 0.5;
-  const small = snowSurfaceFbm(cx * 1.2 - 4.4, cz * 1.1 + 8.8, 2) - 0.5;
+  const mid =
+    snowSurfaceFbm(cx * DISTANT_GEOMETRY_NOISE.mid.fx + 2.7, cz * DISTANT_GEOMETRY_NOISE.mid.fz - 6.1, DISTANT_GEOMETRY_NOISE.mid.octaves) - 0.5;
   const envelope = clamp(base / 190, 0, 1) * rise;
   const body =
     base * rise +
-    large * 86 * envelope +
-    (ridged - 0.52) * 104 * envelope +
-    mid * 42 * envelope +
-    small * 12 * envelope;
+    large * DISTANT_GEOMETRY_NOISE.large.amp * envelope +
+    (ridged - 0.52) * DISTANT_GEOMETRY_NOISE.ridged.amp * envelope +
+    mid * DISTANT_GEOMETRY_NOISE.mid.amp * envelope;
   // 前缘渐低形成山脚，与近景山脊衔接；后缘靠后的部分被前峰地形遮挡（无深度测试，按行由后向前绘制）。
   return clamp(body * (0.3 + 0.7 * rise), -10, 430);
 }
@@ -811,7 +861,8 @@ export function distantMountainShade(x: number, z: number, sunHeightScale: numbe
     1,
   );
   const altitude = clamp((height - 10) / 330, 0, 1);
-  const rockNoise = snowSurfaceFbm(px * 0.62 + 13.1, pz * 0.62 - 7.3, 3);
+  // 顶点色噪声同样按网格带限（约 120 m），避免每列独立跳变；细尺度裸岩/雪痕由片元细节 Shader 补足。
+  const rockNoise = snowSurfaceFbm(px * 0.09 + 13.1, pz * 0.09 - 7.3, 2);
   // 高海拔缓坡积雪、陡坡岩石与雪线交错、山谷（低海拔）裸露岩石与积雪堆积。
   // 坡度权重按远景实际坡度分布（p50≈1.2）归一，避免大部分山体被一刀切判为裸岩。
   const steep = clamp((normal.slope - 0.3) / 1.7, 0, 1);
@@ -858,6 +909,50 @@ export function distantMountainGeometry(spec: DistantRangeSpec = DISTANT_RANGE):
     }
   }
   return { columns, rows, positions, indices };
+}
+
+/** 远景山体片元细节噪声（专家意见4 三-问题1）：细尺度岩石/雪脊交给 Shader，而非几何高度场。 */
+export const DISTANT_MOUNTAIN_DETAIL_GLSL = /* glsl */ `
+float distantDetailHash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+float distantDetailNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = distantDetailHash(i);
+  float b = distantDetailHash(i + vec2(1.0, 0.0));
+  float c = distantDetailHash(i + vec2(0.0, 1.0));
+  float d = distantDetailHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+float distantDetailFbm(vec2 p) {
+  return distantDetailNoise(p) * 0.6 + distantDetailNoise(p * 2.07 + vec2(5.1, -7.3)) * 0.4;
+}
+`;
+
+/** 为远景山体注入片元级岩石/雪脊细节（不改变网格采样，也不改变物理地形）。 */
+export function applyDistantMountainDetailShader(material: THREE.MeshBasicMaterial): void {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vDistantWorld;")
+      .replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nvDistantWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\nvarying vec3 vDistantWorld;\n${DISTANT_MOUNTAIN_DETAIL_GLSL}`)
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+float distantFine = distantDetailFbm(vDistantWorld.xz * 0.095);
+float distantRock = smoothstep(0.58, 0.78, distantDetailFbm(vDistantWorld.xz * 0.19 + vec2(7.7, -3.1)));
+diffuseColor.rgb *= mix(0.91, 1.09, distantFine);
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.86, 0.9, 0.94), distantRock * 0.16);
+`,
+      );
+  };
+  material.customProgramCacheKey = () => "distant-mountain-detail-v1";
 }
 
 export interface TreeTierSpec {
@@ -2320,9 +2415,9 @@ export function terrainRunFactor(x: number, z: number): number {
 }
 
 /** 雪面宏观法线扰动强度（世界高度梯度 → 法线）。 */
-export const TERRAIN_MACRO_NORMAL_STRENGTH = 18;
+export const TERRAIN_MACRO_NORMAL_STRENGTH = 26;
 /** 雪道两侧雪堆法线扰动强度。 */
-export const TERRAIN_BANK_NORMAL_STRENGTH = 2.6;
+export const TERRAIN_BANK_NORMAL_STRENGTH = 3.6;
 
 /**
  * 雪面宏观着色器片段（专家意见3 四）：用世界坐标低频 2D 噪声表现
@@ -2375,15 +2470,17 @@ const TERRAIN_MACRO_COLOR_GLSL = /* glsl */ `
 float terrainMacroValue = terrainSnowMacro(vSnowWorld.xz);
 float terrainBankValue = terrainSnowBank(vSnowWorld.x, vSnowWorld.z);
 float terrainRunValue = terrainSnowRun(vSnowWorld.x, vSnowWorld.z);
-// 大尺度雪包极克制的明暗变化（±3%）打破压雪纹理重复；两侧雪堆仅轻微提亮，避免白色条带。
-diffuseColor.rgb *= mix(0.97, 1.03, terrainMacroValue);
-diffuseColor.rgb *= mix(1.0, 1.045, terrainBankValue);
+float terrainIceValue = smoothstep(0.72, 0.9, terrainSnowFbm(vSnowWorld.xz * 0.032 + vec2(21.4, -8.2)));
+// 大尺度雪包与两侧雪堆的明暗/冷暖变化（±8% / +12%）打破重复纹理；局部冰雪区域偏冷蓝，不把整个场景刷成单色。
+diffuseColor.rgb *= mix(0.92, 1.08, terrainMacroValue);
+diffuseColor.rgb *= mix(1.0, 1.12, terrainBankValue);
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.94, 0.98, 1.04), terrainIceValue * 0.38);
 `;
 
 const TERRAIN_MACRO_ROUGHNESS_GLSL = /* glsl */ `
-// 中尺度：雪道中心压雪更平滑、道外风吹雪面更粗糙，叠加低频雪包变化。
+// 中尺度：雪道中心压雪更平滑、道外风吹雪面更粗糙，叠加低频雪包变化与局部冰面。
 roughnessFactor = clamp(
-  roughnessFactor + (terrainMacroValue - 0.5) * 0.09 - terrainBankValue * 0.05 + (1.0 - terrainRunValue) * 0.05,
+  roughnessFactor + (terrainMacroValue - 0.5) * 0.16 - terrainBankValue * 0.06 + (1.0 - terrainRunValue) * 0.05 - terrainIceValue * 0.12,
   0.5,
   1.0
 );
@@ -2786,36 +2883,83 @@ export function outdoorEnvironmentTokens(tokens: WeatherTokens): OutdoorEnvToken
   };
 }
 
-const OUTDOOR_ENV_VERTEX_SHADER = `
-  varying vec3 vDir;
-  void main() {
-    vDir = normalize(position);
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+/** 纯函数：把实际游戏远景二维山体几何缩放到户外环境场景（专家意见4 五：复用真实远山轮廓）。 */
+export function buildOutdoorMountainGeometry(tokens: WeatherTokens, angle: number): THREE.BufferGeometry {
+  const source = distantMountainGeometry();
+  const positions = new Float32Array(source.positions.length);
+  const colors = new Float32Array(source.columns * source.rows * 3);
+  const snowLit = new THREE.Color(STYLE.ridgeSnowCrest).lerp(new THREE.Color(tokens.snowTint), 0.22);
+  const snowShade = new THREE.Color("#7b99bb").lerp(new THREE.Color(tokens.skyHorizon), 0.12);
+  const rockLit = new THREE.Color(STYLE.terrainRockTint);
+  const rockShade = new THREE.Color("#3d536b").lerp(new THREE.Color(tokens.fogColor), 0.12);
+  const fog = new THREE.Color(tokens.fogColor);
+  const color = new THREE.Color();
+  const scale = 0.03;
+  const centerZ = (DISTANT_RANGE.minZ + DISTANT_RANGE.maxZ) / 2;
+  const radius = 36;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  for (let i = 0; i < source.columns * source.rows; i++) {
+    const x = source.positions[i * 3];
+    const y = source.positions[i * 3 + 1];
+    const z = source.positions[i * 3 + 2];
+    const localX = x * scale;
+    const localY = y * scale + 0.2;
+    const localZ = (z - centerZ) * scale + radius;
+    positions[i * 3] = localX * cos + localZ * sin;
+    positions[i * 3 + 1] = localY;
+    positions[i * 3 + 2] = -localX * sin + localZ * cos;
+    const shade = distantMountainShade(x, z, tokens.sunHeightScale);
+    const lit = clamp((shade.light - 0.25) / 0.62, 0, 1);
+    color.copy(snowShade).lerp(snowLit, 0.14 + 0.86 * lit);
+    color.lerp(lit > 0.5 ? rockLit : rockShade, shade.rock * 0.72);
+    const haze = clamp(0.06 + (1 - shade.altitude) * 0.14, 0, 0.25);
+    color.lerp(fog, haze);
+    colors[i * 3] = color.r;
+    colors[i * 3 + 1] = color.g;
+    colors[i * 3 + 2] = color.b;
   }
-`;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(new THREE.BufferAttribute(source.indices, 1));
+  return geo;
+}
 
-const OUTDOOR_ENV_FRAGMENT_SHADER = `
-  uniform vec3 uZenith;
-  uniform vec3 uHorizon;
-  uniform vec3 uGround;
-  uniform vec3 uSunColor;
-  uniform vec3 uSunDir;
-  varying vec3 vDir;
-  void main() {
-    vec3 d = normalize(vDir);
-    float up = smoothstep(0.0, 0.78, max(d.y, 0.0));
-    vec3 sky = mix(uHorizon, uZenith, pow(up, 0.8));
-    float s = max(dot(d, normalize(uSunDir)), 0.0);
-    sky += uSunColor * (pow(s, 8.0) * 0.42 + pow(s, 64.0) * 1.3);
-    // 地平线雾带 + 下方冷色雪地反射。
-    vec3 col = mix(uGround, sky, smoothstep(-0.06, 0.07, d.y));
-    gl_FragColor = vec4(col, 1.0);
+/** 纯函数：用实际 heightAt() 采样并着色雪面，生成环境贴图的雪地几何（专家意见4 五）。 */
+export function buildOutdoorSnowfieldGeometry(tokens: WeatherTokens): THREE.BufferGeometry {
+  const geo = new THREE.PlaneGeometry(64, 64, 16, 16);
+  geo.rotateX(-Math.PI / 2);
+  const position = geo.getAttribute("position") as THREE.BufferAttribute;
+  const colors = new Float32Array(position.count * 3);
+  const snowLight = new THREE.Color(STYLE.terrainSnowLight).lerp(new THREE.Color(tokens.snowTint), 0.35);
+  const snowShade = new THREE.Color(STYLE.terrainSnowShade).lerp(new THREE.Color(tokens.fogColor), 0.25);
+  const bankColor = new THREE.Color(STYLE.terrainSnowBank).lerp(snowLight, 0.2);
+  const color = new THREE.Color();
+  const baseY = heightAt(0, 120);
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i);
+    const z = position.getZ(i);
+    const gx = x * 0.75;
+    const gz = 120 + z * 0.75;
+    const h = heightAt(gx, gz) - baseY;
+    position.setY(i, clamp(h * 0.12, -1.4, 0.9));
+    const macro = terrainMacroNoise(gx, gz);
+    const bank = terrainBankFactor(gx, gz);
+    color.copy(snowShade).lerp(snowLight, clamp(0.45 + macro * 0.55, 0, 1)).lerp(bankColor, bank * 0.6);
+    colors[i * 3] = color.r;
+    colors[i * 3 + 1] = color.g;
+    colors[i * 3 + 2] = color.b;
   }
-`;
+  position.needsUpdate = true;
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
 
 /**
- * 纯函数/场景构建：程序化户外环境场景（专家意见3 六），替代 RoomEnvironment 的室内环境光。
- * 组成：天空渐变穹顶（含太阳高亮与地平线雾）+ 冷色雪地圆盘 + 环状远山剪影；
+ * 纯函数/场景构建：程序化户外环境场景（专家意见3 六 + 专家意见4 五），替代 RoomEnvironment 的室内环境光。
+ * 复用实际游戏天空 Shader、远景二维山体几何（环状 4 层）与 heightAt() 采样的雪面；
  * 交给 PMREMGenerator.fromScene 预滤波后供头盔清漆/镜片/雪板反射与间接光使用。
  */
 export function buildOutdoorEnvironmentScene(tokens: WeatherTokens): THREE.Scene {
@@ -2824,14 +2968,20 @@ export function buildOutdoorEnvironmentScene(tokens: WeatherTokens): THREE.Scene
   const skyGeo = new THREE.SphereGeometry(50, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     uniforms: {
-      uZenith: { value: new THREE.Color(palette.zenith) },
-      uHorizon: { value: new THREE.Color(palette.horizon) },
-      uGround: { value: new THREE.Color(palette.ground) },
-      uSunColor: { value: new THREE.Color(palette.sunColor) },
+      uZenith: { value: new THREE.Color(tokens.skyZenith) },
+      uHorizon: { value: new THREE.Color(tokens.skyHorizon) },
+      uNadir: { value: new THREE.Color(tokens.skyNadir) },
       uSunDir: { value: new THREE.Vector3(palette.sunDir.x, palette.sunDir.y, palette.sunDir.z).normalize() },
+      uSunColor: { value: new THREE.Color(tokens.sunColor) },
+      uCloudColor: { value: new THREE.Color(STYLE.ridgeSnowCrest) },
+      uCloudShade: { value: new THREE.Color(tokens.skyHorizon) },
+      uCloudCover: { value: tokens.cloudCover },
+      uSunStrength: { value: 0.8 },
+      uFogColor: { value: new THREE.Color(tokens.fogColor) },
+      uTime: { value: 0 },
     },
-    vertexShader: OUTDOOR_ENV_VERTEX_SHADER,
-    fragmentShader: OUTDOOR_ENV_FRAGMENT_SHADER,
+    vertexShader: SKY_VERTEX_SHADER,
+    fragmentShader: SKY_FRAGMENT_SHADER,
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
@@ -2840,30 +2990,24 @@ export function buildOutdoorEnvironmentScene(tokens: WeatherTokens): THREE.Scene
   sky.name = "env-sky";
   scene.add(sky);
 
-  const groundGeo = new THREE.CircleGeometry(48, 40);
-  groundGeo.rotateX(-Math.PI / 2);
-  const groundMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(palette.ground), fog: false });
+  const groundGeo = buildOutdoorSnowfieldGeometry(tokens);
+  const groundMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false });
   const ground = new THREE.Mesh(groundGeo, groundMat);
-  ground.position.y = -0.4;
   ground.name = "env-ground";
+  ground.userData.surface = "snowfield-heightAt";
   scene.add(ground);
 
   const mountainGroup = new THREE.Group();
   mountainGroup.name = "env-mountains";
-  const mountainMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(palette.mountain), fog: false });
-  const rng = mulberry32(0x0e7d00);
-  const peakCount = 22;
-  const ridgeGeo = new THREE.ConeGeometry(1, 1, 5);
-  for (let i = 0; i < peakCount; i++) {
-    const angle = (i / peakCount) * Math.PI * 2 + (rng() - 0.5) * 0.18;
-    const radius = 34 + rng() * 8;
-    const height = 4.5 + rng() * 8.5;
-    const width = 5 + rng() * 7;
-    const peak = new THREE.Mesh(ridgeGeo, mountainMat);
-    peak.position.set(Math.cos(angle) * radius, -0.4 + height * 0.32, Math.sin(angle) * radius);
-    peak.scale.set(width, height, width);
-    peak.rotation.y = rng() * Math.PI;
-    mountainGroup.add(peak);
+  const mountainMat = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    fog: false,
+    side: THREE.DoubleSide,
+  });
+  for (let i = 0; i < 4; i++) {
+    const range = new THREE.Mesh(buildOutdoorMountainGeometry(tokens, (i / 4) * Math.PI * 2), mountainMat);
+    range.name = `env-distant-range-${i}`;
+    mountainGroup.add(range);
   }
   scene.add(mountainGroup);
   return scene;
@@ -3608,6 +3752,7 @@ export class Renderer {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
+    applyDistantMountainDetailShader(mat);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = "distant-range";
     mesh.renderOrder = -960;

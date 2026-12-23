@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,7 +8,71 @@ import { fileURLToPath } from "node:url";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const viteBin = path.join(root, "node_modules", "vite", "bin", "vite.js");
+export const BUILD_META_PATH = path.join(root, "dist", "build-meta.json");
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 纯函数：递归汇总源码文件内容 SHA-256，用于核对 dist 是否由当前源码构建（专家意见4 四）。 */
+export function sourceHash() {
+  const hash = createHash("sha256");
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir).sort()) {
+      const full = path.join(dir, entry);
+      const stat = statSync(full);
+      if (stat.isDirectory()) walk(full);
+      else files.push(full);
+    }
+  };
+  const srcDir = path.join(root, "src");
+  if (existsSync(srcDir)) walk(srcDir);
+  for (const extra of ["index.html", "vite.config.ts", "package.json"]) {
+    const full = path.join(root, extra);
+    if (existsSync(full)) files.push(full);
+  }
+  for (const file of files) {
+    hash.update(path.relative(root, file).split(path.sep).join("/"));
+    hash.update("\0");
+    hash.update(readFileSync(file));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+/** 读取 dist/build-meta.json（构建时由 ensureBuild 写入）；缺失返回 null。 */
+export function readBuildMeta() {
+  if (!existsSync(BUILD_META_PATH)) return null;
+  try {
+    return JSON.parse(readFileSync(BUILD_META_PATH, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** 写入 dist/build-meta.json（Git SHA + 源码 SHA-256），供 capture/visual:diff 追溯实际构建来源。 */
+export function writeBuildMeta() {
+  const meta = {
+    ...gitRevision(),
+    sourceHash: sourceHash(),
+    builtAt: new Date().toISOString(),
+  };
+  writeFileSync(BUILD_META_PATH, `${JSON.stringify(meta, null, 2)}\n`);
+  return meta;
+}
+
+/** 校验 dist 构建元数据是否与当前 Git 提交和当前源码内容一致。 */
+export function verifyBuildMeta() {
+  const meta = readBuildMeta();
+  if (!meta) return { ok: false, reason: "缺少 dist/build-meta.json，请先执行构建（visual:diff --capture 会自动构建）" };
+  const revision = gitRevision();
+  const currentHash = sourceHash();
+  if (meta.sourceHash !== currentHash) {
+    return { ok: false, reason: "dist 资源与当前源码不一致（构建后源码已修改），请重新构建" };
+  }
+  if (revision.gitCommit && meta.gitCommit && meta.gitCommit !== revision.gitCommit) {
+    return { ok: false, reason: `dist 构建提交 ${meta.gitCommit} 与当前提交 ${revision.gitCommit} 不一致` };
+  }
+  return { ok: true, meta };
+}
 
 export const QUALITY_TIERS = ["low", "med", "high"];
 
@@ -201,6 +266,8 @@ export async function ensureBuild(log = () => {}) {
   log("构建 dist ...");
   const build = spawnSync(process.execPath, [viteBin, "build"], { cwd: root, stdio: "inherit" });
   if (build.status !== 0) throw new Error(`vite build 失败，退出码 ${build.status}`);
+  const meta = writeBuildMeta();
+  log(`构建完成：commit=${meta.gitCommit ?? "unknown"} sourceHash=${meta.sourceHash.slice(0, 12)}`);
 }
 
 export async function startPreview(log = () => {}) {
@@ -224,11 +291,17 @@ export async function startPreview(log = () => {}) {
   return { server, baseUrl };
 }
 
-export async function launchBrowser(log = () => {}, { windowSize = "1280,800", extraArgs = [] } = {}) {
+export async function launchBrowser(
+  log = () => {},
+  { windowSize = "1280,800", extraArgs = [], software = true } = {},
+) {
   const browserPath = findBrowser();
   if (!browserPath) return null;
   const debugPort = await freePort();
   const userDataDir = mkdtempSync(path.join(tmpdir(), "snow-cdp-"));
+  const rendererArgs = software
+    ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+    : ["--ignore-gpu-blocklist"];
   const browser = spawn(
     browserPath,
     [
@@ -243,9 +316,7 @@ export async function launchBrowser(log = () => {}, { windowSize = "1280,800", e
       "--disable-sync",
       "--metrics-recording-only",
       "--mute-audio",
-      "--use-angle=swiftshader",
-      "--enable-unsafe-swiftshader",
-      "--ignore-gpu-blocklist",
+      ...rendererArgs,
       `--window-size=${windowSize}`,
       ...extraArgs,
       "about:blank",
@@ -297,10 +368,11 @@ export async function openCdpPage(debugPort, pageUrl, { pageErrors = [], log = (
 
 /** smoke / capture / bench 共用的无头浏览器会话：本地 preview + 系统 Edge/Chrome + CDP。 */
 export class BrowserSession {
-  constructor({ log = () => {}, windowSize = "1280,800", extraArgs = [] } = {}) {
+  constructor({ log = () => {}, windowSize = "1280,800", extraArgs = [], software = true } = {}) {
     this.log = log;
     this.windowSize = windowSize;
     this.extraArgs = extraArgs;
+    this.software = software;
     this.pageErrors = [];
     this.server = null;
     this.browser = null;
@@ -315,7 +387,11 @@ export class BrowserSession {
       const preview = await startPreview(this.log);
       this.server = preview.server;
       this.baseUrl = preview.baseUrl;
-      const launched = await launchBrowser(this.log, { windowSize: this.windowSize, extraArgs: this.extraArgs });
+      const launched = await launchBrowser(this.log, {
+        windowSize: this.windowSize,
+        extraArgs: this.extraArgs,
+        software: this.software,
+      });
       if (!launched) {
         throw new Error("未找到系统 Edge/Chrome；可设置 SMOKE_BROWSER 指向浏览器，或安装 Chromium 后重试");
       }

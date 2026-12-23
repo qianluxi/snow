@@ -43,8 +43,14 @@ import {
   createTerrainNormalTexture,
   createTerrainRoughnessTexture,
   DISTANT_RANGE,
+  DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR,
+  DISTANT_GEOMETRY_NOISE,
+  DISTANT_GRID_SPACING,
+  DISTANT_MOUNTAIN_DETAIL_GLSL,
+  applyDistantMountainDetailShader,
   createTorsoGeometry,
   deterministicReplayPoses,
+  distantGeometryMinNoiseWavelength,
   distantMountainGeometry,
   distantMountainHeight,
   distantMountainNormal,
@@ -89,6 +95,7 @@ import {
   skyCloudThreshold,
   skyGradientMix,
   snowStreakAngle,
+  snowFbmFinestWavelength,
   snowSurfaceFbm,
   snowflakeDrift,
   sprayEmissionRate,
@@ -127,6 +134,7 @@ import {
 import {
   ENV_LIGHT_TOKENS,
   LOW_LIGHT_TOKENS,
+  LOW_TIER_LIGHT_BOOST,
   OVERCAST_TOKENS,
   SKY_PRESETS,
   SKY_WEATHER_PRESETS,
@@ -1309,6 +1317,47 @@ test("天气预设：时间 × 天气拆分后可独立组合，旧版四预设�
   assert.deepEqual(resolveSkySelection({ time: "dusk", weather: "bogus" }), { time: "dusk", weather: "clear" });
 });
 
+test("天气组合全矩阵与 low 档全时段补偿（专家意见4 五）", () => {
+  const hex = /^#[0-9a-f]{6}$/i;
+  for (const time of ["day", "dawn", "dusk"] as const) {
+    for (const weather of ["clear", "flurries", "storm"] as const) {
+      for (const quality of ["low", "med", "high"] as const) {
+        const tokens = composeWeatherTokens(time, weather, quality);
+        for (const key of ["skyZenith", "skyHorizon", "skyNadir", "hemiSky", "hemiGround", "sunColor", "fillColor", "fogColor", "snowTint"] as const) {
+          assert.match(tokens[key], hex, `${time}/${weather}/${quality}.${key}`);
+        }
+        assert.ok(tokens.hemiIntensity > 0 && tokens.sunIntensity > 0 && tokens.fillIntensity >= 0);
+        assert.ok(tokens.fogNear > 0 && tokens.fogFar > tokens.fogNear);
+        assert.ok(Number.isFinite(tokens.snowDensity + tokens.cloudCover + tokens.horizonGlowStrength));
+      }
+    }
+  }
+  // 专家意见4 五特别点名的未覆盖组合：清晨晴天、白天飘雪、黄昏暴雪、清晨暴雪。
+  assert.ok(composeWeatherTokens("dawn", "clear", "med").skyHorizon !== composeWeatherTokens("day", "clear", "med").skyHorizon);
+  assert.ok(composeWeatherTokens("day", "flurries", "high").snowDensity > SKY_WEATHER_PRESETS.clear.snowDensity);
+  assert.ok(composeWeatherTokens("dusk", "storm", "low").fogFar < composeWeatherTokens("dusk", "clear", "low").fogFar);
+  assert.ok(composeWeatherTokens("dawn", "storm", "med").cloudCover > composeWeatherTokens("dawn", "clear", "med").cloudCover);
+
+  // low 档无 PMREM：清晨/黄昏也叠加与白天同等强度的灯光补偿，同时保留时间色调。
+  for (const time of ["dawn", "dusk"] as const) {
+    const base = TIME_PRESETS[time];
+    const low = composeWeatherTokens(time, "clear", "low");
+    const med = composeWeatherTokens(time, "clear", "med");
+    assert.ok(Math.abs(low.hemiIntensity - (base.hemiIntensity + LOW_TIER_LIGHT_BOOST.hemiIntensity)) < 1e-12);
+    assert.ok(Math.abs(low.sunIntensity - (base.sunIntensity + LOW_TIER_LIGHT_BOOST.sunIntensity)) < 1e-12);
+    assert.ok(Math.abs(low.fillIntensity - (base.fillIntensity + LOW_TIER_LIGHT_BOOST.fillIntensity)) < 1e-12);
+    assert.ok(low.hemiIntensity > med.hemiIntensity, `${time} low 档应补偿间接光`);
+    assert.ok(low.sunIntensity > med.sunIntensity);
+    assert.ok(low.fillIntensity > med.fillIntensity);
+    assert.equal(low.hemiSky, base.hemiSky, "low 档应保留时间基色");
+    assert.equal(low.sunColor, base.sunColor);
+    assert.equal(low.fogColor, base.fogColor);
+    assert.equal(low.sunHeightScale, med.sunHeightScale);
+    assert.equal(low.snowDensity, med.snowDensity);
+  }
+  assert.ok(LOW_TIER_LIGHT_BOOST.hemiIntensity > 0 && LOW_TIER_LIGHT_BOOST.fillIntensity > 0);
+});
+
 test("天气太阳高度：白天最高、黄昏最低斜、暴雪不改变时间主导的太阳高度且偏移夹取安全", () => {
   const day = resolveWeatherTokens("day", "med");
   const dusk = resolveWeatherTokens("dusk", "high");
@@ -1742,7 +1791,13 @@ test("天空 Shader：连续渐变/太阳光晕/高空薄云，不再依赖顶�
   assert.match(SKY_FRAGMENT_SHADER, /mix\(uHorizon,\s*uZenith,\s*pow\(up,\s*0\.85\)\)/);
   assert.match(SKY_FRAGMENT_SHADER, /smoothstep\(0\.0,\s*0\.85,\s*max\(h,\s*0\.0\)\)/);
   assert.match(SKY_FRAGMENT_SHADER, /pow\(s,\s*6\.0\)\s*\*\s*0\.34/);
+  assert.match(SKY_FRAGMENT_SHADER, /pow\(s,\s*40\.0\)\s*\*\s*0\.22/, "太阳窄核与宽晕应加强");
   assert.match(SKY_FRAGMENT_SHADER, /cloudFbm\(uv\)/);
+  assert.match(SKY_FRAGMENT_SHADER, /uvCirrus/, "应增加独立方向/尺度的高空卷云层");
+  assert.match(SKY_FRAGMENT_SHADER, /vec2\(1\.0,\s*2\.4\)/, "卷云应沿单一方向拉伸成细长条带");
+  assert.match(SKY_FRAGMENT_SHADER, /cirrusFade[\s\S]*smoothstep\(0\.16,\s*0\.42,\s*h\)/, "卷云应只保留在高空，避免占满画面");
+  assert.match(SKY_FRAGMENT_SHADER, /mix\(uCloudShade,\s*uCloudColor,\s*cirrusLit\)/);
+  assert.match(SKY_FRAGMENT_SHADER, /scatter[\s\S]*pow\(1\.0\s*-\s*max\(h,\s*0\.0\),\s*3\.0\)/, "应增强低空大气散射");
   assert.match(SKY_FRAGMENT_SHADER, /uCloudCover/);
   assert.match(SKY_FRAGMENT_SHADER, /#include <tonemapping_fragment>/);
   assert.match(SKY_FRAGMENT_SHADER, /#include <colorspace_fragment>/);
@@ -1797,7 +1852,25 @@ test("户外环境贴图：程序化天空/太阳/雪山/雪地场景替代 Room
   const mountains = scene.getObjectByName("env-mountains") as THREE.Group | undefined;
   assert.ok(sky && ground && mountains, "环境场景应包含天空、雪地与远山");
   assert.ok(sky.material instanceof THREE.ShaderMaterial && sky.material.side === THREE.BackSide, "环境天空应为内视渐变穹顶");
-  assert.ok(mountains.children.length >= 12, "环状远山应有足够剪影");
+  assert.equal(sky.material.fragmentShader, SKY_FRAGMENT_SHADER, "环境天空应复用实际游戏天空 Shader");
+  assert.equal(sky.material.uniforms.uCloudCover?.value, tokens.cloudCover, "环境天空云量应随天气变化");
+  assert.equal(ground.userData.surface, "snowfield-heightAt", "环境雪面应来自 heightAt 采样");
+  const groundPos = ground.geometry.getAttribute("position");
+  assert.ok(groundPos.count >= 200 && ground.geometry.getAttribute("color"), "环境雪面应有起伏采样与顶点着色");
+  let minSnowY = Number.POSITIVE_INFINITY;
+  let maxSnowY = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < groundPos.count; i++) {
+    minSnowY = Math.min(minSnowY, groundPos.getY(i));
+    maxSnowY = Math.max(maxSnowY, groundPos.getY(i));
+  }
+  assert.ok(maxSnowY - minSnowY > 0.05, "环境雪面应体现真实高度场起伏");
+  assert.ok(mountains.children.length >= 4, "环状远山应覆盖全方向");
+  for (const child of mountains.children) {
+    const mesh = child as THREE.Mesh;
+    const pos = mesh.geometry.getAttribute("position");
+    assert.equal(pos.count, DISTANT_RANGE.columns * DISTANT_RANGE.rows, "应复用实际远景二维山体网格");
+    assert.ok(mesh.geometry.getAttribute("color"), "远山应继承按坡度/海拔/太阳方向的着色");
+  }
   const rockCount = scene.children.length;
   assert.ok(rockCount >= 3);
   disposeEnvironmentScene(scene);
@@ -1886,6 +1959,34 @@ test("远景二维山体：高度场有纵深/峰谷、法线由真实坡度计�
   const zMin = geometry.positions[2];
   const zMax = geometry.positions[(geometry.columns * geometry.rows - 1) * 3 + 2];
   assert.ok(Math.abs(zMin - DISTANT_RANGE.minZ) < 1e-6 && Math.abs(zMax - DISTANT_RANGE.maxZ) < 1e-6);
+
+  // 专家意见4 三-问题1：几何噪声最细波长 ≥ 4×网格间距；更细岩石/雪脊交给片元 Shader。
+  assert.equal(DISTANT_GRID_SPACING, 15);
+  const minWavelength = distantGeometryMinNoiseWavelength();
+  assert.ok(
+    minWavelength >= DISTANT_GRID_SPACING * DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR,
+    `几何噪声最细波长 ${minWavelength.toFixed(1)} m 应 ≥ ${DISTANT_GRID_SPACING * DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR} m`,
+  );
+  for (const layer of Object.values(DISTANT_GEOMETRY_NOISE)) {
+    for (const frequency of [layer.fx, layer.fz]) {
+      const wavelength = snowFbmFinestWavelength(frequency, layer.octaves);
+      assert.ok(wavelength >= DISTANT_GRID_SPACING * DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR);
+    }
+  }
+  assert.equal(snowFbmFinestWavelength(0, 3), 0);
+  assert.equal(snowFbmFinestWavelength(Number.NaN, 3), 0);
+  assert.ok(DISTANT_MOUNTAIN_DETAIL_GLSL.includes("distantDetailFbm"));
+  const detailMat = new THREE.MeshBasicMaterial();
+  applyDistantMountainDetailShader(detailMat);
+  assert.equal(detailMat.customProgramCacheKey(), "distant-mountain-detail-v1");
+  const detailShader = {
+    vertexShader: "#include <common>\n#include <begin_vertex>",
+    fragmentShader: "#include <common>\n#include <color_fragment>",
+  } as unknown as THREE.WebGLProgramParametersWithUniforms;
+  detailMat.onBeforeCompile(detailShader, {} as unknown as THREE.WebGLRenderer);
+  assert.ok(detailShader.vertexShader.includes("vDistantWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;"));
+  assert.ok(detailShader.fragmentShader.includes("distantDetailFbm(vDistantWorld.xz * 0.095)"));
+  assert.ok(detailShader.fragmentShader.includes("diffuseColor.rgb *= mix(0.91, 1.09, distantFine)"));
 });
 
 test("雪面四层材质：低频雪包打破重复、雪道两侧积雪堆积且中心平整、只改着色不改物理高度（专家意见3 四）", () => {
@@ -1940,6 +2041,10 @@ test("雪面四层材质：低频雪包打破重复、雪道两侧积雪堆积�
   assert.ok(shader.fragmentShader.includes("varying vec3 vSnowWorld;"));
   assert.ok(shader.fragmentShader.includes("terrainMacroValue = terrainSnowMacro(vSnowWorld.xz)"));
   assert.ok(shader.fragmentShader.includes("roughnessFactor + (terrainMacroValue - 0.5)"));
+  assert.ok(shader.fragmentShader.includes("mix(0.92, 1.08, terrainMacroValue)"), "宏观雪包明暗变化应增强到 ±8%");
+  assert.ok(shader.fragmentShader.includes("mix(1.0, 1.12, terrainBankValue)"), "两侧雪堆亮度变化应增强到 12%");
+  assert.ok(shader.fragmentShader.includes("terrainIceValue"), "应增加局部冰雪区域差异");
+  assert.ok(TERRAIN_MACRO_NORMAL_STRENGTH >= 24 && TERRAIN_BANK_NORMAL_STRENGTH >= 3.2);
   assert.ok(shader.fragmentShader.includes("terrainSnowGradient"));
   assert.ok(shader.fragmentShader.includes("viewMatrix * vec4(terrainSnowGradient"));
   // 物理高度场不受材质细节影响。

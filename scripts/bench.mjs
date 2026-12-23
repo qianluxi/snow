@@ -16,17 +16,41 @@ async function main() {
   const seed = Number(parseOption(argv, "seed") ?? process.env.BENCH_SEED ?? 20261219);
   const rafFrames = Math.max(10, Math.min(600, Number(parseOption(argv, "raf-frames") ?? 45)));
   const benchFrames = Math.max(4, Math.min(120, Number(parseOption(argv, "frames") ?? 16)));
+  const width = Number(parseOption(argv, "width") ?? 1280);
+  const height = Number(parseOption(argv, "height") ?? 800);
+  const useGpu = argv.includes("--gpu");
   const skipBuild = argv.includes("--no-build");
-  if (!Number.isFinite(seed) || !Number.isFinite(rafFrames) || !Number.isFinite(benchFrames)) {
-    throw new Error(`bench: 参数无效 seed=${seed} rafFrames=${rafFrames} benchFrames=${benchFrames}`);
+  if (
+    !Number.isFinite(seed) ||
+    !Number.isFinite(rafFrames) ||
+    !Number.isFinite(benchFrames) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width < 16 ||
+    height < 16
+  ) {
+    throw new Error(
+      `bench: 参数无效 seed=${seed} rafFrames=${rafFrames} benchFrames=${benchFrames} width=${width} height=${height}`,
+    );
   }
   if (!skipBuild) await ensureBuild(log);
 
-  const session = new BrowserSession({ log });
+  log(`渲染模式=${useGpu ? "真实 GPU（不加 swiftshader 参数）" : "swiftshader 软件"} 视口=${Math.round(width)}x${Math.round(height)}`);
+  const session = new BrowserSession({
+    log,
+    windowSize: `${Math.round(width)},${Math.round(height)}`,
+    software: !useGpu,
+  });
   try {
     await session.start();
     const url = `${session.baseUrl}?quality=${quality}&seed=${seed}&test=1`;
     const cdp = await session.open(url);
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: Math.round(width),
+      height: Math.round(height),
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
     await waitFor(cdp, `!!document.querySelector('[data-hud="time"]')`, 20000, "HUD 渲染");
     await waitFor(
       cdp,
@@ -88,6 +112,9 @@ async function main() {
     const output = {
       quality,
       seed,
+      width: Math.round(width),
+      height: Math.round(height),
+      requestedGpu: useGpu,
       ...gitRevision(),
       capturedAt: new Date().toISOString(),
       software,

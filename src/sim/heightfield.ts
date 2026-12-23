@@ -71,8 +71,27 @@ function shapingScale(z: number): number {
   return smoothstep(PLATFORM_END, PLATFORM_END + 40, z);
 }
 
+/**
+ * 雪道横向起伏与大尺度雪包（专家意见4 二-4 / 三-问题3）：
+ * 雪道中央相对平整；靠近边缘（t≈0.55–0.95）抬升成两侧积雪堆，越过边缘回落；
+ * 叠加低频大尺度雪包（振幅 ≤ 0.4 m）与两侧雪堆（≤ 0.55 m）。
+ * 直接进入 heightAt()，因此渲染地形、normalAt()/slopeDegAt() 与滑雪物理共用同一高度场。
+ */
+export function snowPackHeight(x: number, z: number): number {
+  const safeX = Number.isFinite(x) ? x : 0;
+  const safeZ = Number.isFinite(z) ? z : 0;
+  const hw = corridorHalfWidth(safeZ);
+  if (!(hw > 0)) return 0;
+  const t = Math.abs(safeX) / hw;
+  const bank = smoothstep(0.55, 0.95, t) * (1 - smoothstep(1.02, 1.55, t)) * 0.55;
+  const ax = Math.abs(safeX);
+  const macro =
+    0.24 * Math.sin(safeZ * 0.016 + ax * 0.006) + 0.16 * Math.sin(safeZ * 0.027 - ax * 0.011 + 1.3);
+  return bank + macro;
+}
+
 export function heightAt(x: number, z: number): number {
-  return baseHeight(z) + shapingScale(z) * (sideHeight(x, z) + detailHeight(x, z));
+  return baseHeight(z) + shapingScale(z) * (sideHeight(x, z) + detailHeight(x, z) + snowPackHeight(x, z));
 }
 
 export function corridorHalfWidth(z: number): number {

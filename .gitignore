@@ -1,3 +1,4 @@
+dist/build-meta.json
 node_modules/
 .conversation_as/
 *.log

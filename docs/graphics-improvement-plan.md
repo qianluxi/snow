@@ -444,7 +444,7 @@
 ### 10.3 本轮验证记录（实际执行）
 
 - `npm run typecheck`、`npm run build`：通过。
-- `npm test`：**128 项**全部通过（新增：天空 Shader 结构、远景二维山体、背景纵向锚定、天气能见度、雪面四层 Shader 注入、骑手织物/板刃/次级跟随、背景绘制顺序等断言）。
+- `npm test`：**134 项**全部通过（含专家意见 4：天空卷云/增强太阳光晕、远景山体几何噪声带限与片元细节 Shader、雪道横向雪包进入 heightAt、森林密度带与连续林线、树宽/倾斜碰撞包围体、天气全矩阵与 low 全时段补偿、环境场景复用真实天空/远山/雪面、区域 SSIM 视觉差异工具与构建元数据校验等断言）。
 - 截图基线：用提交 `7287c7c` 构建重出（capture.json/bench.json 均 `gitDirty=false`）——`low/med/high` 各 7 张 + `med/dusk`、`med/storm`、`med/1024x768`、`med/720x1280` 各 7 张，共 49 张；人工复检白天/黄昏/暴雪/竖屏：天空连续渐变无水平色带、远山雪峰与冷蓝阴影/暖色地平线衔接、后段无浮空山体或平涂雾带、暴雪远山淡入雾中。
 - `npm run visual:diff -- --self-test` 通过；对上述 7 组配置逐组 `--capture` 重捕获比对全部 PASS（每组 7 张，阈值 mean≤6/255、changed≤20%）。
 - `npm run bench -- --quality=low|med|high` 重跑：swiftshader 下 draw calls `223 / 376 / 377`（E18 为 205/332/334），triangles `≈343k / 424k / 424k`，textures `6 / 8 / 10`；软件渲染 rAF 数值不代表真机帧率，真机按 `docs/perf-checklist.md` 人工采样。
@@ -456,3 +456,19 @@
 - `visual:diff` 当前阈值对同机 swiftshader 回归有效，不同 GPU 驱动/精度下可能需要放宽 `--max-mean/--max-changed` 或固定 `--dpr=1` 对照。
 - 远景二维山体与三层山脊目前并存（山脊负责近中景轮廓、二维山体负责更远的山韵），后续如继续提升可合并为单一带光照/阴影的低多边形山脉网格；骑手仍无骨骼动画与布料模拟。
 - 森林 600 棵在 `low` 档的 draw call 增量主要来自实例化分组；如需进一步压缩可在 low 档合并更多 LOD。
+
+### 10.5 专家意见 4（E21 预修）逐条落实
+
+| 专家意见 | 代码落实 | 涉及文件 |
+|---|---|---|
+| 二-1 天空偏空：增加卷云、多尺度/多方向云、增强太阳辉光与散射，保留大块干净天空 | 天空片元新增 `uvCirrus` 拉伸卷云层（不同方向/尺度、仅高空带保留、覆盖克制），主薄云略降覆盖；太阳宽晕/窄核/低空散射增强（保留既有 `pow(s, 6.0) * 0.34`） | `src/view/renderer.ts` `SKY_FRAGMENT_SHADER` |
+| 二-2/三-问题1（P0）远景山体折纸感与欠采样 | `DISTANT_GEOMETRY_NOISE` 去掉几何小尺度项，所有几何分量最细波长 ≥ 4×15 m（≈63 m）；顶点色裸岩噪声也带限；新增 `applyDistantMountainDetailShader` 在片元补细岩石/雪脊，不增加网格采样负担 | `src/view/renderer.ts` `DISTANT_GEOMETRY_NOISE` / `distantMountainHeight` / `distantMountainShade` / `applyDistantMountainDetailShader` / `buildDistantRange` |
+| 二-3 森林空间包围感 | 近侧群落 32→54、中景 48→56，新增远景山脚林线 46 群落；`forestDensityAt`/`forestBandAt` 形成局部密集/稀疏/裸岩区并调节群落铺展；总量仍 600 棵 | `src/world/mountain.ts` |
+| 二-4/三-问题3 雪面平面感与宏观着色 | `snowPackHeight` 进入 `heightAt()`：中央平整、两侧边缘抬升成雪堆、外缘回落，叠加低频雪包，渲染/`normalAt`/物理共用；Shader 宏观明暗 ±8%/+12%、局部冰面、法线强度 26/3.6、粗糙度扰动增强 | `src/sim/heightfield.ts` / `src/view/renderer.ts` |
+| 三-问题2 树宽/倾斜与碰撞不同步 | `treeGeometry` 纳入 `width`（0.7–1.3）与 `tilt`（±0.2 rad），计算树冠宽度缩放与顶部水平偏移上界；`treeCollisionRadius` 使用同一包围体，远近 LOD 共用 | `src/world/geometry.ts` |
+| 四 视觉差异检测验收偏松 + `--no-build` 隐患 | `visual-diff --capture` 移除 `--no-build` 自动构建；`ensureBuild` 写 `dist/build-meta.json`（Git SHA + 源码 SHA-256），捕获后 `verifyBuildMeta()` 校验；`png.mjs` 新增四区域检测与 SSIM，`visual-diff` 新增 `--max-region-mean`（默认 8）、`--min-ssim`（默认 0.9）、`--save-golden` 历史黄金基线（不覆盖已有） | `scripts/lib/cdp.mjs` / `scripts/lib/png.mjs` / `scripts/visual-diff.mjs` |
+| 五 天气组合验收不足 + low 档亮度 + 户外反射 | `composeWeatherTokens` 对 low 档清晨/黄昏同样叠加 `LOW_TIER_LIGHT_BOOST` 并保留时间基色；新增三时间×三天气×三画质全矩阵测试；`buildOutdoorEnvironmentScene` 复用实际 `SKY_FRAGMENT_SHADER`、`distantMountainGeometry` 环状 4 层远山与 `heightAt` 采样雪面 | `src/style.ts` / `src/view/renderer.ts` |
+| 六-1/六-2 性能与真机 GPU | 复核树木实例按变体×远近 LOD 分组（未增数量）；`bench` 新增 `--gpu`（不加 swiftshader 参数）与 `--width/--height`，报告记录 `requestedGpu/width/height`，支持 1920×1080 med、2560×1440 high、720×1280 low/med 采样 | `scripts/lib/cdp.mjs` / `scripts/bench.mjs` |
+| 六-3 测试统计不一致 | 新增 `scripts/test-stats.mjs`（`npm run docs:check`）统计 `test()` 声明数并校验 README 与本文档；当前源码声明与运行均为 134 项 | `scripts/test-stats.mjs` / `package.json` / `README.md` / `docs/graphics-improvement-plan.md` |
+
+验证记录（仅命令行/静态，未启动 GUI 或截图）：`npm run typecheck`、`npm test`（134/134 通过）、`npm run build`、`npm run docs:check`、`npm run visual:diff -- --self-test` 均退出码 0；真实 GPU 帧率与新的截图基线需在有浏览器的环境用 `bench --gpu` 与 `capture`/`visual:diff --capture` 重出，未在本次静态验证中伪造。

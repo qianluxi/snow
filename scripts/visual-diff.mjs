@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { gitRevision, parseOption, requireQualityArg, root } from "./lib/cdp.mjs";
-import { comparePngImages, decodePng } from "./lib/png.mjs";
+import { gitRevision, parseOption, readBuildMeta, requireQualityArg, root, verifyBuildMeta } from "./lib/cdp.mjs";
+import { REGION_DEFS, comparePngImages, comparePngRegions, decodePng } from "./lib/png.mjs";
 
 const argv = process.argv.slice(2);
 const log = (...parts) => console.log("[visual-diff]", ...parts);
@@ -19,7 +19,15 @@ function selfTest() {
   }
   const diff = comparePngImages(image, image);
   if (diff.meanAbsDiff !== 0 || diff.changedRatio !== 0) throw new Error("自检失败：同图差异应为 0");
-  log("self-test PASS: PNG 解码与差异比较正常");
+  if (Math.abs(diff.ssim - 1) > 1e-9) throw new Error(`自检失败：同图 SSIM 应为 1，实际 ${diff.ssim}`);
+  const regions = comparePngRegions(image, image);
+  for (const name of Object.keys(REGION_DEFS)) {
+    const region = regions[name];
+    if (!region || region.meanAbsDiff !== 0 || Math.abs(region.ssim - 1) > 1e-9) {
+      throw new Error(`自检失败：区域 ${name} 同图指标异常`);
+    }
+  }
+  log("self-test PASS: PNG 解码、区域差异与 SSIM 比较正常");
 }
 
 function readNumberOption(name, fallback) {
@@ -35,7 +43,6 @@ function runCaptureToTemp(quality, variant, baselineMeta) {
   const args = [
     path.join(root, "scripts", "capture.mjs"),
     `--quality=${quality}`,
-    "--no-build",
     `--out=${tmpDir}`,
   ];
   const time = baselineMeta?.time ?? variant?.split("-").find((part) => ["day", "dawn", "dusk"].includes(part)) ?? "day";
@@ -63,6 +70,17 @@ function listCompareFiles(baselineDir, baselineMeta) {
     .sort();
 }
 
+function snapshotGolden(quality, variant, baselineDir) {
+  if (!existsSync(baselineDir)) throw new Error(`visual-diff: 无法保存黄金基线，基线目录不存在 ${baselineDir}`);
+  const goldenDir = path.join(root, "baselines", "golden", quality, variant);
+  if (existsSync(goldenDir) && !argv.includes("--force-golden")) {
+    throw new Error(`visual-diff: 黄金基线已存在 ${goldenDir}（保留历史对照；如确需覆盖加 --force-golden）`);
+  }
+  mkdirSync(path.dirname(goldenDir), { recursive: true });
+  cpSync(baselineDir, goldenDir, { recursive: true, force: true });
+  log(`黄金基线已保存 -> ${path.relative(root, goldenDir).split(path.sep).join("/")}`);
+}
+
 function main() {
   if (argv.includes("--self-test")) {
     selfTest();
@@ -73,11 +91,14 @@ function main() {
   const maxMean = readNumberOption("max-mean", 6);
   const maxChanged = readNumberOption("max-changed", 0.2);
   const pixelThreshold = readNumberOption("pixel-threshold", 24);
+  const maxRegionMean = readNumberOption("max-region-mean", 8);
+  const minSsim = readNumberOption("min-ssim", 0.9);
   const baselineDir = path.resolve(
     parseOption(argv, "baseline-dir") ?? path.join(root, "baselines", quality, variant),
   );
   const baselineMetaPath = path.join(baselineDir, "capture.json");
   const baselineMeta = existsSync(baselineMetaPath) ? JSON.parse(readFileSync(baselineMetaPath, "utf8")) : null;
+  if (argv.includes("--save-golden")) snapshotGolden(quality, variant, baselineDir);
 
   let actualDir = parseOption(argv, "actual-dir");
   let tmpDir = null;
@@ -88,6 +109,9 @@ function main() {
       );
     }
     tmpDir = runCaptureToTemp(quality, variant, baselineMeta);
+    const buildCheck = verifyBuildMeta();
+    if (!buildCheck.ok) throw new Error(`visual-diff: ${buildCheck.reason}`);
+    log(`构建校验 PASS：sourceHash=${buildCheck.meta.sourceHash.slice(0, 12)} commit=${buildCheck.meta.gitCommit ?? "unknown"}`);
     actualDir = tmpDir;
   }
   actualDir = path.resolve(actualDir);
@@ -120,12 +144,30 @@ function main() {
         continue;
       }
       const diff = comparePngImages(baselineImage, actualImage, pixelThreshold);
-      const pass = diff.meanAbsDiff <= maxMean && diff.changedRatio <= maxChanged;
+      const regions = comparePngRegions(baselineImage, actualImage, pixelThreshold);
+      const ssimPass = diff.ssim >= minSsim;
+      const failedRegions = Object.entries(regions)
+        .filter(([, metrics]) => metrics.pixels > 0 && (metrics.meanAbsDiff > maxRegionMean || metrics.ssim < minSsim))
+        .map(([name]) => name);
+      const pass = diff.meanAbsDiff <= maxMean && diff.changedRatio <= maxChanged && ssimPass && failedRegions.length === 0;
       if (!pass) failed += 1;
-      results.push({ file, pass, width: actualImage.width, height: actualImage.height, ...diff });
+      const worstRegion = Object.entries(regions)
+        .filter(([, metrics]) => metrics.pixels > 0)
+        .sort((a, b) => b[1].meanAbsDiff - a[1].meanAbsDiff)[0];
+      results.push({
+        file,
+        pass,
+        width: actualImage.width,
+        height: actualImage.height,
+        ...diff,
+        regions,
+        failedRegions,
+      });
       log(
         `${pass ? "PASS" : "FAIL"} ${file} meanAbs=${diff.meanAbsDiff.toFixed(2)}/255 ` +
-          `changed=${(diff.changedRatio * 100).toFixed(2)}% maxDiff=${diff.maxDiff}`,
+          `changed=${(diff.changedRatio * 100).toFixed(2)}% maxDiff=${diff.maxDiff} ssim=${diff.ssim.toFixed(4)} ` +
+          `worstRegion=${worstRegion ? `${worstRegion[0]}:${worstRegion[1].meanAbsDiff.toFixed(2)}` : "none"}` +
+          (failedRegions.length ? ` regionFail=${failedRegions.join(",")}` : ""),
       );
     }
 
@@ -135,7 +177,14 @@ function main() {
       ...gitRevision(),
       baselineDir: path.relative(root, baselineDir).split(path.sep).join("/"),
       comparedAt: new Date().toISOString(),
-      thresholds: { maxMeanAbsDiff: maxMean, maxChangedRatio: maxChanged, pixelThreshold },
+      thresholds: {
+        maxMeanAbsDiff: maxMean,
+        maxChangedRatio: maxChanged,
+        pixelThreshold,
+        maxRegionMeanAbsDiff: maxRegionMean,
+        minSsim,
+      },
+      buildMeta: readBuildMeta(),
       passed: failed === 0,
       files: results,
     };
@@ -147,12 +196,13 @@ function main() {
     }
     if (failed > 0) {
       throw new Error(
-        `visual-diff: ${failed}/${files.length} 张超出阈值（mean≤${maxMean}/255，changed≤${(maxChanged * 100).toFixed(0)}%）`,
+        `visual-diff: ${failed}/${files.length} 张超出阈值（mean≤${maxMean}/255，changed≤${(maxChanged * 100).toFixed(0)}%，` +
+          `区域 mean≤${maxRegionMean}/255，SSIM≥${minSsim}，单像素阈值 ${pixelThreshold}）`,
       );
     }
     log(
       `PASS ${files.length} 张截图均在阈值内（mean≤${maxMean}/255，changed≤${(maxChanged * 100).toFixed(0)}%，` +
-        `单像素阈值 ${pixelThreshold}）`,
+        `区域 mean≤${maxRegionMean}/255，SSIM≥${minSsim}，单像素阈值 ${pixelThreshold}）`,
     );
   } finally {
     if (tmpDir) {

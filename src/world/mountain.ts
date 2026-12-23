@@ -85,6 +85,29 @@ export function treeZoneFor(tree: { x: number; z: number }): TreeZone {
   return "far";
 }
 
+/** 森林植被带：局部密集林地、稀疏林地、裸露岩石区（专家意见4 二-3）。 */
+export type ForestBand = "dense" | "sparse" | "bare";
+
+/** 纯函数：低频森林密度场（0–1，确定性）；用于形成局部密集/稀疏/裸岩区，而非均匀撒点。 */
+export function forestDensityAt(x: number, z: number): number {
+  const xx = Number.isFinite(x) ? x : 0;
+  const zz = Number.isFinite(z) ? z : 0;
+  const wave =
+    0.5 +
+    0.28 * Math.sin(zz * 0.019 + xx * 0.011) +
+    0.16 * Math.sin(zz * 0.043 - xx * 0.027 + 1.7) +
+    0.06 * Math.cos(zz * 0.011 + xx * 0.051);
+  return wave < 0 ? 0 : wave > 1 ? 1 : wave;
+}
+
+/** 纯函数：按密度场划分密集林地 / 稀疏林地 / 裸岩区。 */
+export function forestBandAt(x: number, z: number): ForestBand {
+  const density = forestDensityAt(x, z);
+  if (density >= 0.62) return "dense";
+  if (density >= 0.38) return "sparse";
+  return "bare";
+}
+
 export function generateWorld(seed: number): World {
   const rng = mulberry32(seed);
 
@@ -122,12 +145,12 @@ export function generateWorld(seed: number): World {
     rocks.push({ x, y: heightAt(x, z), z, radius, scale, rot, tone, variant });
   }
 
-  // 森林（专家意见3 三-3）：改变空间组织而不是单纯加量——
-  // 近景沿雪道两侧形成明显的密集松树群（交替分布于左右，紧贴雪道外侧 2.8–14 m），
-  // 中景由沿程连续的森林带组团（48 个群落中心，纵向约每 19 m 一处，左右交替，避免孤立单树），
-  // 远景在距雪道 45 m 外的山脚撒布低细节轮廓，填补雪坡与天空之间的空白。
+  // 森林（专家意见3 三-3 + 专家意见4 二-3）：不增加总量，改进空间组织——
+  // 近景沿雪道两侧形成连续密集松树群（54 个沿程群落，紧贴雪道外侧 2.8–14 m），
+  // 中景由沿程连续森林带组团（56 个群落中心，左右交替，避免孤立单树），
+  // 远景沿山脚形成连续林线（46 个林线群落），并用 forestDensityAt 区分密集/稀疏/裸岩区。
   const clusters: { x: number; z: number; side: number }[] = [];
-  const midClusterCount = 48;
+  const midClusterCount = 56;
   for (let i = 0; i < midClusterCount; i++) {
     const cz = -20 + (i / midClusterCount) * 905 + (rng() - 0.5) * 12;
     const chw = corridorHalfWidth(cz);
@@ -135,14 +158,22 @@ export function generateWorld(seed: number): World {
     const cx = cside * (chw + TREE_NEAR_DISTANCE + 3 + rng() * 26);
     clusters.push({ x: cx, z: cz, side: cside });
   }
-  // 近侧松树群中心 32 个：沿雪道左右交替，紧贴雪道外侧 2.8–11 m。
+  // 近侧松树群中心 54 个：沿雪道左右交替，缩短纵向间隔以形成连续森林边界。
   const nearClusters: { x: number; z: number; side: number }[] = [];
-  const nearClusterCount = 32;
+  const nearClusterCount = 54;
   for (let i = 0; i < nearClusterCount; i++) {
-    const cz = 92 + (i / nearClusterCount) * 715 + (rng() - 0.5) * 10;
+    const cz = 92 + (i / nearClusterCount) * 715 + (rng() - 0.5) * 8;
     const chw = corridorHalfWidth(cz);
     const cside = i % 2 === 0 ? 1 : -1;
-    nearClusters.push({ x: cside * (chw + 3.2 + rng() * 7.2), z: cz, side: cside });
+    nearClusters.push({ x: cside * (chw + 2.8 + rng() * 7.2), z: cz, side: cside });
+  }
+  // 远景山脚林线：46 个沿程连续群落，位于距雪道 46–118 m 的山脚。
+  const farClusters: { offset: number; z: number; side: number }[] = [];
+  const farClusterCount = 46;
+  for (let i = 0; i < farClusterCount; i++) {
+    const cz = -25 + (i / farClusterCount) * 905 + (rng() - 0.5) * 12;
+    const cside = i % 2 === 0 ? -1 : 1;
+    farClusters.push({ offset: TREE_MID_DISTANCE + 2 + rng() * 72, z: cz, side: cside });
   }
 
   const trees: Tree[] = [];
@@ -167,31 +198,38 @@ export function generateWorld(seed: number): World {
     pushTree(side * hw * (0.86 + rng() * 0.09), z, true);
   }
 
-  // 2) 近侧密集松树群：围绕 32 个群落中心，全部落在距雪道 2.8–14 m 的近景带内。
+  // 2) 近侧密集松树群：围绕 54 个群落中心，全部落在距雪道 2.8–14 m 的近景带内；
+  //    密集林地群落横向/纵向铺开更连续，裸岩区收缩成小簇，留出裸露空隙。
   for (let i = 0; i < TREE_ZONE_COUNTS.near; i++) {
     const cluster = nearClusters[Math.floor(rng() * nearClusters.length)];
-    const z = Math.max(95, Math.min(805, cluster.z + (rng() - 0.5) * 20));
+    const band = forestBandAt(cluster.x, cluster.z);
+    const spreadZ = band === "dense" ? 18 : band === "sparse" ? 12 : 8;
+    const spreadX = band === "dense" ? 10 : band === "sparse" ? 7 : 4.5;
+    const z = Math.max(95, Math.min(805, cluster.z + (rng() - 0.5) * spreadZ));
     const hw = corridorHalfWidth(z);
-    let x = cluster.x + (rng() - 0.5) * 9;
+    let x = cluster.x + (rng() - 0.5) * spreadX;
     const distance = Math.abs(x) - hw;
-    if (distance < 2.8) x = cluster.side * (hw + 2.8 + rng() * 6);
+    if (distance < 2.8) x = cluster.side * (hw + 2.8 + rng() * 6.6);
     else if (distance > TREE_NEAR_DISTANCE) x = cluster.side * (hw + 2.8 + rng() * 11);
     pushTree(x, z, true);
   }
 
-  // 3) 中景森林带：90% 围绕 48 个沿程群落中心聚集（纵向约 19 m 间隔，左右交替），其余散点；
+  // 3) 中景森林带：92% 围绕 56 个沿程群落中心聚集（左右交替），其余散点；
   //    若落到近景带内则向外推回中景区，保证形成连续但不封闭的森林带。
   for (let i = 0; i < TREE_ZONE_COUNTS.mid; i++) {
-    const clustered = rng() < 0.9;
+    const clustered = rng() < 0.92;
     let z = -25 + rng() * 905;
     let side = rng() < 0.5 ? -1 : 1;
     let x: number;
     if (clustered) {
       const cluster = clusters[Math.floor(rng() * clusters.length)];
-      z = Math.max(-25, Math.min(880, cluster.z + (rng() - 0.5) * 28));
+      const band = forestBandAt(cluster.x, cluster.z);
+      const spreadZ = band === "dense" ? 30 : band === "sparse" ? 22 : 14;
+      const spreadX = band === "dense" ? 22 : band === "sparse" ? 16 : 9;
+      z = Math.max(-25, Math.min(880, cluster.z + (rng() - 0.5) * spreadZ));
       side = cluster.side;
       const hw = corridorHalfWidth(z);
-      x = cluster.x + (rng() - 0.5) * 20;
+      x = cluster.x + (rng() - 0.5) * spreadX;
       const distance = Math.abs(x) - hw;
       if (distance < TREE_NEAR_DISTANCE + 1) x = side * (hw + TREE_NEAR_DISTANCE + 1 + rng() * 10);
       else if (distance > TREE_MID_DISTANCE) x = side * (hw + TREE_MID_DISTANCE - 6 - rng() * 14);
@@ -202,12 +240,31 @@ export function generateWorld(seed: number): World {
     pushTree(x, z, true);
   }
 
-  // 4) 远景山脚轮廓：远离雪道（>45 m），由渲染侧 LOD 合并为单层低细节轮廓，填补山脚。
+  // 4) 远景山脚轮廓：距雪道 >45 m，80% 沿 46 个林线群落形成连续树线，其余散点；
+  //    由渲染侧 LOD 合并为单层低细节轮廓，填补雪坡与天空之间的空白。
   for (let i = 0; i < TREE_ZONE_COUNTS.far; i++) {
-    const z = -25 + rng() * 905;
-    const side = i % 2 === 0 ? -1 : 1;
-    const hw = corridorHalfWidth(z);
-    const x = side * (hw + TREE_MID_DISTANCE + 2 + rng() * 100);
+    const clustered = rng() < 0.8;
+    let z = -25 + rng() * 905;
+    let side = i % 2 === 0 ? -1 : 1;
+    let x: number;
+    if (clustered) {
+      const cluster = farClusters[Math.floor(rng() * farClusters.length)];
+      const hw = corridorHalfWidth(cluster.z);
+      const band = forestBandAt(cluster.side * (hw + cluster.offset), cluster.z);
+      const spreadZ = band === "dense" ? 30 : band === "sparse" ? 22 : 14;
+      const spreadOff = band === "dense" ? 18 : band === "sparse" ? 12 : 7;
+      z = Math.max(-25, Math.min(880, cluster.z + (rng() - 0.5) * spreadZ));
+      side = cluster.side;
+      const zHw = corridorHalfWidth(z);
+      const offset = Math.max(
+        TREE_MID_DISTANCE + 1,
+        Math.min(TREE_MID_DISTANCE + 88, cluster.offset + (rng() - 0.5) * spreadOff),
+      );
+      x = side * (zHw + offset);
+    } else {
+      const hw = corridorHalfWidth(z);
+      x = side * (hw + TREE_MID_DISTANCE + 2 + rng() * 100);
+    }
     pushTree(x, z, false);
   }
 

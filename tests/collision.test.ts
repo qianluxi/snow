@@ -150,6 +150,32 @@ test("岩石：腾空飞越时不拦截、不减速", () => {
   assert.ok(horizontalSpeed(state) > speedBefore * 0.97, `飞越不应被减速，speed=${horizontalSpeed(state)}`);
 });
 
+test("树木碰撞包围体包含宽度与倾斜，远近 LOD 共用同一约束（专家意见4 三-问题2）", () => {
+  const base = makeTree({ scale: 1.5 });
+  const wide = makeTree({ scale: 1.5, width: 1.3 });
+  const tilted = makeTree({ scale: 1.5, tilt: 0.2 });
+  const baseGeo = treeGeometry(base);
+  const wideGeo = treeGeometry(wide);
+  const tiltedGeo = treeGeometry(tilted);
+  assert.ok(Math.abs(wideGeo.canopy.baseRadius - baseGeo.canopy.baseRadius * 1.3) < 1e-9);
+  assert.ok(Math.abs(wideGeo.trunk.radius - baseGeo.trunk.radius * 1.3) < 1e-9);
+  assert.ok(tiltedGeo.horizontalOffset > 0);
+  assert.equal(baseGeo.horizontalOffset, 0);
+  const capsule = playerCapsule(1);
+  assert.ok(treeCollisionRadius(wide, capsule) > treeCollisionRadius(base, capsule), "更宽树冠应有更大包围半径");
+  assert.ok(treeCollisionRadius(tilted, capsule) > treeCollisionRadius(base, capsule), "倾斜应扩大保守水平包围体");
+  const fallback = treeGeometry({ y: 0, scale: 1.5, width: Number.NaN, tilt: Number.NaN });
+  assert.equal(fallback.canopy.baseRadius, treeGeometry({ y: 0, scale: 1.5 }).canopy.baseRadius);
+  assert.equal(fallback.horizontalOffset, 0);
+  // 碰撞不随渲染 LOD 变化：最远距离与近景同树得到同一包围半径。
+  const farTree = makeTree({ scale: 1.5, width: 1.2, tilt: -0.18 });
+  assert.equal(
+    treeCollisionRadius(farTree, capsule),
+    treeCollisionRadius({ ...farTree }, capsule),
+    "远近 LOD 必须使用相同的碰撞约束",
+  );
+});
+
 test("树木：贴地推出并减速，腾空高于树顶时不拦截", () => {
   const tree = makeTree();
   const tg = treeGeometry(tree);

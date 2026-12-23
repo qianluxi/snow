@@ -125,6 +125,13 @@ export const LOW_LIGHT_TOKENS: LightTokens = {
   fogFar: 340,
 };
 
+/** low 档相对带 PMREM 档的间接光补偿量（专家意见4 五：所有时间段都需补偿，而非仅白天）。 */
+export const LOW_TIER_LIGHT_BOOST = {
+  hemiIntensity: LOW_LIGHT_TOKENS.hemiIntensity - ENV_LIGHT_TOKENS.hemiIntensity,
+  sunIntensity: LOW_LIGHT_TOKENS.sunIntensity - ENV_LIGHT_TOKENS.sunIntensity,
+  fillIntensity: LOW_LIGHT_TOKENS.fillIntensity - ENV_LIGHT_TOKENS.fillIntensity,
+} as const;
+
 /** 色调映射与曝光（三档一致，保证 med↔high 雾/天空连续）。 */
 export const TONE_TOKENS = {
   exposure: 1.0,
@@ -317,32 +324,48 @@ function parseHex(hex: string): [number, number, number] | null {
 export function composeWeatherTokens(time: TimeOfDay, weather: SkyWeather, quality: QualityTier): WeatherTokens {
   const base = TIME_PRESETS[time] ?? TIME_PRESETS.day;
   const mod = SKY_WEATHER_PRESETS[weather] ?? SKY_WEATHER_PRESETS.clear;
-  const lowDay = time === "day" && quality === "low";
-  const lights: LightTokens = lowDay
-    ? {
-        hemiSky: LOW_LIGHT_TOKENS.hemiSky,
-        hemiGround: LOW_LIGHT_TOKENS.hemiGround,
-        hemiIntensity: LOW_LIGHT_TOKENS.hemiIntensity,
-        sunColor: LOW_LIGHT_TOKENS.sunColor,
-        sunIntensity: LOW_LIGHT_TOKENS.sunIntensity,
-        fillColor: LOW_LIGHT_TOKENS.fillColor,
-        fillIntensity: LOW_LIGHT_TOKENS.fillIntensity,
-        fogColor: LOW_LIGHT_TOKENS.fogColor,
-        fogNear: base.fogNear,
-        fogFar: base.fogFar,
-      }
-    : {
-        hemiSky: base.hemiSky,
-        hemiGround: base.hemiGround,
-        hemiIntensity: base.hemiIntensity,
-        sunColor: base.sunColor,
-        sunIntensity: base.sunIntensity,
-        fillColor: base.fillColor,
-        fillIntensity: base.fillIntensity,
-        fogColor: base.fogColor,
-        fogNear: base.fogNear,
-        fogFar: base.fogFar,
-      };
+  const lowTier = quality === "low";
+  // 专家意见4 五：low 档跳过 PMREM，所有时间段都补偿间接光；白天沿用既定 LOW_LIGHT_TOKENS，
+  // 清晨/黄昏保留时间色调但叠加相同强度的 hemi/sun/fill 补偿，避免 low 档明显偏暗。
+  const lights: LightTokens =
+    lowTier && time === "day"
+      ? {
+          hemiSky: LOW_LIGHT_TOKENS.hemiSky,
+          hemiGround: LOW_LIGHT_TOKENS.hemiGround,
+          hemiIntensity: LOW_LIGHT_TOKENS.hemiIntensity,
+          sunColor: LOW_LIGHT_TOKENS.sunColor,
+          sunIntensity: LOW_LIGHT_TOKENS.sunIntensity,
+          fillColor: LOW_LIGHT_TOKENS.fillColor,
+          fillIntensity: LOW_LIGHT_TOKENS.fillIntensity,
+          fogColor: LOW_LIGHT_TOKENS.fogColor,
+          fogNear: base.fogNear,
+          fogFar: base.fogFar,
+        }
+      : lowTier
+        ? {
+            hemiSky: base.hemiSky,
+            hemiGround: base.hemiGround,
+            hemiIntensity: base.hemiIntensity + LOW_TIER_LIGHT_BOOST.hemiIntensity,
+            sunColor: base.sunColor,
+            sunIntensity: base.sunIntensity + LOW_TIER_LIGHT_BOOST.sunIntensity,
+            fillColor: base.fillColor,
+            fillIntensity: base.fillIntensity + LOW_TIER_LIGHT_BOOST.fillIntensity,
+            fogColor: base.fogColor,
+            fogNear: base.fogNear,
+            fogFar: base.fogFar,
+          }
+        : {
+            hemiSky: base.hemiSky,
+            hemiGround: base.hemiGround,
+            hemiIntensity: base.hemiIntensity,
+            sunColor: base.sunColor,
+            sunIntensity: base.sunIntensity,
+            fillColor: base.fillColor,
+            fillIntensity: base.fillIntensity,
+            fogColor: base.fogColor,
+            fogNear: base.fogNear,
+            fogFar: base.fogFar,
+          };
   const k = Math.min(1, Math.max(0, mod.overcast));
   return {
     ...lights,

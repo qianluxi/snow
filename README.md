@@ -29,9 +29,10 @@ npm run typecheck  # tsc --noEmit
 npm run smoke      # 构建后启动 preview + 系统 Edge/Chrome 无头 CDP 主冒烟（显式 ?quality=low）
 npm run smoke:high # high 短冒烟（显式 ?quality=high，15 个 rAF 采样断言 10–20 帧 + 3–5 s 短滑行，CI 必跑）
 npm run capture -- --quality=low|med|high   # 三档同机位 PNG 基线（gl.readPixels），缺 --quality 失败
-npm run bench -- --quality=low|med|high     # 帧时间 / renderer.info 采样，缺 --quality 失败
-npm run visual:diff -- --quality=low|med|high --capture   # 重新捕获并与基线做图像差异检测（可选 --variant=dusk|storm|1024x768|720x1280）
-npm run visual:diff -- --self-test          # PNG 解码/差异比较自检（无需浏览器）
+npm run bench -- --quality=low|med|high     # 帧时间 / renderer.info 采样；加 --gpu 使用真实 GPU，可 --width/--height
+npm run visual:diff -- --quality=low|med|high --capture   # 自动构建、校验构建元数据并做区域/SSIM 差异检测（--variant=dusk|storm|1024x768|720x1280，--save-golden 保留黄金基线）
+npm run visual:diff -- --self-test          # PNG 解码/区域差异/SSIM 自检（无需浏览器）
+npm run docs:check                          # 校验 README/graphics-plan 的测试统计与源码声明数一致
 ```
 
 - 默认固定种子为 `20261219`，可用 `?seed=12345` 覆盖（示例：`http://127.0.0.1:5173/?seed=12345`）。同一种子下地形高度场与树石跳台布置一致。
@@ -140,22 +141,23 @@ npm run visual:diff -- --self-test          # PNG 解码/差异比较自检（�
 
 ## 测试覆盖
 
-`npm test` 使用 Node 原生 TypeScript 类型擦除与 `node:test`，当前共 128 项，覆盖：
+`npm test` 使用 Node 原生 TypeScript 类型擦除与 `node:test`，当前共 134 项，覆盖：
 
-- `tests/heightfield.test.ts`：出发平台平坦、主降坡单调、走廊平均坡度 15°–32°、走廊内无逆坡、侧坡 ≤4 m、细节 ≤0.4 m、法线单位化、剖面采样一致。
+- `tests/heightfield.test.ts`：出发平台平坦、主降坡单调、走廊平均坡度 15°–32°、走廊内无逆坡、侧坡 ≤4 m、细节 ≤0.4 m、法线单位化、剖面采样一致；雪道横向起伏与大尺度雪包 `snowPackHeight` 进入 `heightAt()`（中央相对平整、两侧抬升成雪堆、外缘回落、左右对称、幅度有界，渲染地形与 `normalAt` 同步）。
 - `tests/ski.test.ts`：平坡不异常下滑、下坡加速、刹车减速、收身 `tuck` 在解析斜坡直滑 5 s 后末速度/位移更大且速度 ≤`MAX_SPEED`、机械能不增（并校验不按加速时与改动前基线逐值一致）、刹车优先于收身（`tuck+brake` 与单纯 `brake` 逐值一致）、ollie 腾空后 `tuck` 与不 `tuck` 轨迹逐值一致、`e=±1` 曲率符号与速度相关转向、空中不转向且禁止二段跳、ollie 起跳与落地、跳台与 ollie 互斥、越界重置内缩 ≥2 m 并清零速度、结束条件仅认 `z ≥ finishZ`、低速 3 秒卡死与解除、固定种子随机输入 60 s（无 NaN、速度 ≤45 m/s、机械能不增）、ollie 冲量能量有界、固定种子 120 s 固定步长循环仿真（单帧步数上限、位置越界重置、实体数量不增长）。
-- `tests/mountain.test.ts`：同种子高度场/布置一致、不同种子布置不同、树石碰撞阻挡减速、PRNG 确定性、森林四分区共 600 棵（雪道边缘 22 / 近侧 196 / 中景 252 / 远景 130，群落中心 + 近侧最密 + 远景填补山脚，树宽/倾斜/树种有多种变化）。
-- `tests/collision.test.ts`：共享树干/树冠/岩石竖直范围与玩家胶囊偏移；竖直范围外不碰；岩石与树木贴地推出减速、腾空飞越不拦截、落地后仍被阻挡；跳台高度窗口外不触发、正常触发一次并落回地表。
+- `tests/mountain.test.ts`：同种子高度场/布置一致、不同种子布置不同、树石碰撞阻挡减速、PRNG 确定性、森林四分区共 600 棵（雪道边缘 22 / 近侧 196 / 中景 252 / 远景 130，54 近侧群落 + 56 中景群落 + 46 远景林线群落，`forestDensityAt`/`forestBandAt` 形成密集/稀疏/裸岩带，近侧与山脚林线纵向连续，树宽/倾斜/树种有多种变化）。
+- `tests/collision.test.ts`：共享树干/树冠/岩石竖直范围与玩家胶囊偏移；树冠宽度 `width` 与倾斜 `tilt` 纳入碰撞包围半径和水平偏移，远近 LOD 使用同一碰撞约束；竖直范围外不碰；岩石与树木贴地推出减速、腾空飞越不拦截、落地后仍被阻挡；跳台高度窗口外不触发、正常触发一次并落回地表。
 - `tests/input.test.ts`：键盘 `edge/weight/brake/jump/tuck` 语义、失焦清键；左右 `Shift` 映射 `tuck`、松开/失焦清空且 `S`/`↓` 仍只影响 `weight`；单摇杆 X→edge、Y→weight、死区与夹取；触屏采样（含 `tuck`）与键盘合并时 `weight` 不丢失、布尔量取或。
 - `tests/touch.test.ts`：用轻量 DOM 桩直接验证 `TouchControls` 多指针 `Set` 行为（加速 + 刹车并行、同键多指）、`pointerup`/`pointercancel`/`lostpointercapture` 释放、`reset()` 与 `dispose()` 后 `readInput().tuck` 归零且 `.active` 清空、销毁后不再响应事件。
 - `tests/persistence.test.ts`：v2 键格式（seed/track/tuningVersion）、同 scope 读回与跨 seed/track/tune 隔离、v1 旧键只读且不成为当前最佳、`muted` 全局独立、损坏/错误版本/不可用存储降级。
 - `tests/quality.test.ts`：显式 `?quality` 最高优先级与非法值回落；mock renderer 字符串（SwiftShader/llvmpipe/software/缺失/硬件）→ 软件降档或非软件；粗指针/视口短边阈值（<720 与 =720）/`matchMedia` 缺失或抛错；`?touch=1` 不改档；三档 profile 预算（med DPR 上限 2 且无后处理、low 跳过 PMREM、阴影 90 m/2048、high 后处理、雪粒数量/尺寸逐档递增）；`style.ts` 全 sRGB hex 与 low 灯光/雾 token 齐备；`?dpr=` 解析与自适应分辨率纯函数（降档/回升阈值与上下限）。
-- `tests/renderer.test.ts`：天空 Shader（顶点/片元含连续渐变、光晕、薄云与输出抖动/色调映射 include、纯函数 `skyGradientMix`/`skyCloudThreshold`）；远景二维程序化山体（多峰确定性、坡度/海拔/太阳方向着色、几何索引与从后向前输出、远景参数夹取）；背景纵向锚定（视差 y≥0.95 且 <1、山体前坡行展开到 0 m 以下）与天气能见度衰减 `backdropWeatherHaze`（晴天 0、阴天薄雾、暴雪远山融入雾色）；雪面宏观着色注入（`terrainMacroNoise`/`terrainBankFactor`/`terrainRunFactor`、Shader 注入变量与不改 `heightAt`）；骑手新细节（织物法线/粗糙度可平铺、雪板金属板刃几何、压刃/落地次级跟随 `riderSecondaryMotion`、`SKIER_MATERIAL_SPECS` 环境反射强度）；`leanTarget` 符号/数值约定；`poseTargets` 直立/压刃/重心/腾空姿态参数；`polePlantDue` 过零滞回窗口与周期；雪板板身侧切分段与板头/固定器锚点；`terrainColorFactors` 多频雪包范围与「不再烘焙固定太阳方向」；程序化雪面高度场确定性、周期连续性及法线/粗糙度字节范围；雪面贴图过滤（线性 + mipmap + 各向异性）与顶点色压雪带限；山体次级山峰/裸岩噪声/局部悬崖/分层几何与天气明暗面、山体噪声带限（按列间距降频后相邻列不再逐列跳变）与背面带先绘制的索引顺序；滑痕沿运动向量插值与实例池容量推导；喷雪 Shader `smoothstep` 边界静态校验、粒子透明度衰减、扇形对称与板尾交替；跳台雪面曲面几何；四组天气预设 token 合法性与 `resolveWeatherTokens` 低/中档解析；骑手平滑造型（雪板放样截面侧切/连续上翘、顶点色涂装与法线归一；旋转体躯干/肢体、倒角背包/雪靴包围盒；PBR 材质粗糙度/金属度/清漆/绒面规格对比）。
+- `tests/renderer.test.ts`：天空 Shader（顶点/片元含连续渐变、增强太阳宽晕/窄核/大气散射、2D FBM 主薄云 + 不同方向尺度的细长高空卷云、输出抖动/色调映射 include）；远景二维程序化山体（多峰确定性、坡度/海拔/太阳方向着色、几何噪声带限 λ_min ≥ 4×15 m、`applyDistantMountainDetailShader` 片元级岩石/雪脊细节、几何索引与从后向前输出、远景参数夹取）；背景纵向锚定（视差 y≥0.95 且 <1、山体前坡行展开到 0 m 以下）与天气能见度衰减 `backdropWeatherHaze`（晴天 0、阴天薄雾、暴雪远山融入雾色）；雪面宏观着色注入（`terrainMacroNoise`/`terrainBankFactor`/`terrainRunFactor`、±8% 雪包与 +12% 两侧雪堆、局部冰面区域、法线/粗糙度扰动，Shader 注入变量）；天气全矩阵（三时间 × 三天气 × 三画质合法、low 档 dawn/dusk 也做同等间接光补偿并保留时间基色）；户外环境贴图复用实际天空 Shader、`distantMountainGeometry` 环状远山与 `heightAt` 采样雪面；骑手新细节（织物法线/粗糙度可平铺、雪板金属板刃几何、压刃/落地次级跟随 `riderSecondaryMotion`、`SKIER_MATERIAL_SPECS` 环境反射强度）；`leanTarget` 符号/数值约定；`poseTargets` 直立/压刃/重心/腾空姿态参数；`polePlantDue` 过零滞回窗口与周期；雪板板身侧切分段与板头/固定器锚点；`terrainColorFactors` 多频雪包范围与「不再烘焙固定太阳方向」；程序化雪面高度场确定性、周期连续性及法线/粗糙度字节范围；雪面贴图过滤（线性 + mipmap + 各向异性）与顶点色压雪带限；山体次级山峰/裸岩噪声/局部悬崖/分层几何与天气明暗面、山体噪声带限（按列间距降频后相邻列不再逐列跳变）与背面带先绘制的索引顺序；滑痕沿运动向量插值与实例池容量推导；喷雪 Shader `smoothstep` 边界静态校验、粒子透明度衰减、扇形对称与板尾交替；跳台雪面曲面几何；四组天气预设 token 合法性与 `resolveWeatherTokens` 低/中档解析；骑手平滑造型（雪板放样截面侧切/连续上翘、顶点色涂装与法线归一；旋转体躯干/肢体、倒角背包/雪靴包围盒；PBR 材质粗糙度/金属度/清漆/绒面规格对比）。
 - `tests/visual-acceptance.test.ts`：视觉验收三类——材质（贴图接缝/过滤/顶点色欠采样）、动态（60/30/15/10 FPS 滑痕连续性、喷雪对称、落地雪雾与粒子消失）、画面（山体纵深、森林分区密度、人物/雪板/跳台成形）。
+- `tests/visual-diff.test.ts`：视觉差异脚本纯函数——PNG 区域检测（天空/远山、雪坡、骑手、森林独立命中）与 SSIM 识别局部结构变化；源码哈希确定且 `verifyBuildMeta` 可报告缺失/过期构建。
 - `npm run smoke`（`scripts/smoke.mjs`，显式 `?quality=low&test=1`）：加载、短程输入驱动 edge 计量与距离/时间、`R` 重开、方向遥测、自然滑行到终点、v2 存档读回、重载后当前 seed 最佳成绩保持、注入 v1 旧键后的只读/不可比提示与当前最佳保持、触屏控件 DOM/指针样式与摇杆/加速/刹车/跳跃交互、加速按钮多指针（与刹车并行）及 `pointerup`/`pointercancel`/`lostpointercapture`/暂停 `reset()` 后 `.active` 清空、CDP 模拟 360×640 视口下摇杆/三个按钮/HUD 面板无重叠且按钮 ≥44 px、`test=1` 不挂 `__snowCapture`、普通模式 `__snowTest`/`__snowCapture` 均不挂载、控制台零错误；期望版本键由 `src/config.ts` 读取。
 - `npm run smoke:high`（`scripts/smoke-high.mjs`，显式 `?quality=high&test=1`）：加载 + 15 个 rAF 采样断言渲染帧推进 10–20 帧 + 3–5 s 短滑行位移 >8 m（覆盖玩家移动后状态）+ 遥测/`renderer.info` 非空 + 零 error；CI 必跑，不参与主冒烟 120 s 逻辑。
-- `npm run capture` / `npm run bench`：必须显式 `--quality`，基线按档写入 `baselines/<quality>/`；仓库内三档基线已于 **2026-12-22** 用提交 `7287c7c` 的最新构建重新生成（每档 7 张 PNG：5 个沿程机位 + 滑行回放 `replay-carve-mid`/`replay-carve`，以及 `capture.json`/`bench.json`，1280×800 swiftshader，`gitDirty=false`）；med 档另生成 4 组变体基线：`baselines/med/dusk/`（黄昏晴天）、`baselines/med/storm/`（暴雪）、`baselines/med/1024x768/`、`baselines/med/720x1280/`（各 7 张 PNG + `capture.json`）。
-- `npm run visual:diff -- --quality=... [--variant=...] --capture`：用同一构建重新捕获到临时目录并与基线逐像素比较（PNG 自行解码：RGBA 8-bit / 5 种行滤波 / `inflateSync`），默认阈值 `meanAbsDiff ≤ 6/255` 且 `changedRatio ≤ 20%`（单通道差 > 24 记为 changed），打印每张 PASS/FAIL、可 `--report=<json>`（含 `gitRevision()`）；覆盖 low/med/high 三档日间 21 张 + med 的黄昏/暴雪/1024×768/720×1280 共 28 张，当前全部通过。`--self-test` 做 1×1 PNG 解码自检；`--actual-dir=` 可指定已捕获目录跳过重捕获。
+- `npm run capture` / `npm run bench`：必须显式 `--quality`，基线按档写入 `baselines/<quality>/`；`bench` 支持 `--gpu`（不加 swiftshader 参数，测真实 GPU）、`--width/--height`（如 1920×1080 med、2560×1440 high、720×1280 low/med），报告记录 `requestedGpu/width/height/software/rendererInfo`；仓库内三档基线已于 **2026-12-22** 用提交 `7287c7c` 的最新构建重新生成（每档 7 张 PNG：5 个沿程机位 + 滑行回放 `replay-carve-mid`/`replay-carve`，以及 `capture.json`/`bench.json`，1280×800 swiftshader，`gitDirty=false`）；med 档另生成 4 组变体基线：`baselines/med/dusk/`（黄昏晴天）、`baselines/med/storm/`（暴雪）、`baselines/med/1024x768/`、`baselines/med/720x1280/`（各 7 张 PNG + `capture.json`）。
+- `npm run visual:diff -- --quality=... [--variant=...] --capture`：`--capture` 不再传 `--no-build`，会自动执行 `vite build` 并在捕获后校验 `dist/build-meta.json` 的 Git 提交与源码内容 SHA-256（`sourceHash`）一致；与基线逐像素比较（PNG 自行解码：RGBA 8-bit / 5 种行滤波 / `inflateSync`），默认阈值 `meanAbsDiff ≤ 6/255` 且 `changedRatio ≤ 20%`（单通道差 > 24），并新增区域独立检测（天空/远山、雪坡、骑手、森林，区域 mean ≤ 8/255）与全局/区域 SSIM ≥ 0.9（可 `--max-region-mean`/`--min-ssim` 调整）；`--save-golden` 将当前基线快照到 `baselines/golden/<quality>/<variant>`（已存在则保留历史，需 `--force-golden` 覆盖），用于前后画质黄金对照；`--report=<json>` 含阈值、构建元数据、SSIM 与区域结果；`--self-test` 做 1×1 PNG 解码/区域/SSIM 自检；`--actual-dir=` 可指定已捕获目录跳过重捕获。
 - 性能结论按 `docs/perf-checklist.md` 记录，swiftshader 数值不代表真机帧率。
 - 无头软件渲染器较慢的机器上，主冒烟「自然滑行到终点」可能超过单步等待默认 120 s（本机 swiftshader 约需 150 s，整脚本约 3–4 分钟）：`SMOKE_TIMEOUT_MS` 调整单步等待上限，`SMOKE_WATCHDOG_MS` 调整总超时（默认 300 s，示例 `SMOKE_TIMEOUT_MS=420000 SMOKE_WATCHDOG_MS=420000 npm run smoke`）；`smoke:high` 同样支持 `SMOKE_WATCHDOG_MS`。属环境耗时而非功能回归。
 - 非阻断人工/升级项：性能按 `docs/perf-checklist.md` 人工/bench 执行；Playwright 迁移方案见 `docs/e2e-plan.md`，均不纳入首期自动阻断。

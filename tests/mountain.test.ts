@@ -4,6 +4,8 @@ import {
   TREE_MID_DISTANCE,
   TREE_NEAR_DISTANCE,
   TREE_ZONE_COUNTS,
+  forestBandAt,
+  forestDensityAt,
   generateWorld,
   mulberry32,
   treeZoneFor,
@@ -102,6 +104,46 @@ test("森林分区密度：总数 600、近侧松树群+中景森林带+山脚�
   assert.equal(treeZoneFor({ x: 0, z: 300 }), "edge");
   assert.equal(treeZoneFor({ x: Number.NaN, z: Number.NaN }), "edge");
   assert.equal(JSON.stringify(generateWorld(20261219)), JSON.stringify(world), "同种子应完全一致");
+});
+
+test("森林分布：密集/稀疏/裸岩差异与近侧/山脚连续林线（专家意见4 二-3）", () => {
+  assert.ok(Number.isFinite(forestDensityAt(Number.NaN, Number.NaN)));
+  const bands = { dense: 0, sparse: 0, bare: 0 };
+  for (let z = -20; z <= 880; z += 20) {
+    for (let x = -140; x <= 140; x += 20) {
+      const value = forestDensityAt(x, z);
+      assert.ok(value >= 0 && value <= 1);
+      bands[forestBandAt(x, z)] += 1;
+    }
+  }
+  assert.ok(bands.dense > 0 && bands.sparse > 0 && bands.bare > 0, "应同时存在密集林地、稀疏林地与裸岩区");
+
+  const world = generateWorld(20261219);
+  const worldBands = { dense: 0, sparse: 0, bare: 0 };
+  for (const tree of world.trees) worldBands[forestBandAt(tree.x, tree.z)] += 1;
+  assert.ok(worldBands.dense > 80 && worldBands.sparse > 80 && worldBands.bare > 80, `林带差异应覆盖全场：${JSON.stringify(worldBands)}`);
+
+  const gap = (zone: "near" | "far", side: number): number => {
+    const zs = world.trees
+      .filter((tree) => treeZoneFor(tree) === zone && Math.sign(tree.x) === side)
+      .map((tree) => tree.z)
+      .sort((a, b) => a - b);
+    let maxGap = 0;
+    for (let i = 1; i < zs.length; i++) maxGap = Math.max(maxGap, zs[i] - zs[i - 1]);
+    return maxGap;
+  };
+  for (const side of [-1, 1]) {
+    assert.ok(gap("near", side) <= 60, `近侧森林带应连续（side=${side} gap=${gap("near", side)}）`);
+    assert.ok(gap("far", side) <= 85, `远景山脚林线应连续（side=${side} gap=${gap("far", side)}）`);
+  }
+  // 近侧群落 54 个、远景林线群落 46 个应保持总量 600 不增加。
+  assert.equal(world.trees.length, 600);
+  assert.equal(world.trees.filter((tree) => treeZoneFor(tree) === "far").length, 130);
+  // 裸岩区也有树丛紧贴，但群落更紧：同一带内树位置确定且无越界。
+  for (const tree of world.trees) {
+    assert.ok(Number.isFinite(tree.x + tree.y + tree.z + tree.scale));
+    assert.ok(Math.abs(tree.x) > corridorHalfWidth(tree.z) * 0.8);
+  }
 });
 
 test("mulberry32 确定且范围在 [0,1)", () => {
