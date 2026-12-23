@@ -8,6 +8,7 @@ if (files.length === 0) {
   process.exit(1);
 }
 let failures = 0;
+let checkedFinish = 0;
 for (const file of files) {
   const metrics = analyzeFile(file);
   console.log(
@@ -19,6 +20,7 @@ for (const file of files) {
       `forestRowCoverage=${(metrics.forestRowCoverage * 100).toFixed(1)}%`,
   );
   if (assertFinish && /(^|[\\/])z(760|830)/.test(file)) {
+    checkedFinish += 1;
     const checks = [
       ["emptyUpper>=85%", metrics.emptyUpper >= 0.85],
       ["mountainEdge>=0.5", metrics.mountainEdge >= 0.5],
@@ -34,4 +36,10 @@ for (const file of files) {
     }
   }
 }
-if (assertFinish && failures > 0) process.exit(1);
+if (assertFinish) {
+  if (checkedFinish === 0) {
+    console.error("FAIL --assert-finish: 未找到 z760/z830 终点机位截图，拒绝空校验");
+    process.exit(1);
+  }
+  if (failures > 0) process.exit(1);
+}
