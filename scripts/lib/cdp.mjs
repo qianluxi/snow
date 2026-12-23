@@ -38,6 +38,31 @@ export function sourceHash() {
   return hash.digest("hex");
 }
 
+/** 纯函数：递归汇总 dist 实际产物内容 SHA-256（排除 build-meta.json 自身），用于核对资源哈希。 */
+export function distAssetsHash() {
+  const distDir = path.join(root, "dist");
+  if (!existsSync(distDir)) return null;
+  const hash = createHash("sha256");
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir).sort()) {
+      const full = path.join(dir, entry);
+      if (full === BUILD_META_PATH) continue;
+      const stat = statSync(full);
+      if (stat.isDirectory()) walk(full);
+      else files.push(full);
+    }
+  };
+  walk(distDir);
+  for (const file of files) {
+    hash.update(path.relative(root, file).split(path.sep).join("/"));
+    hash.update("\0");
+    hash.update(readFileSync(file));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
 /** 读取 dist/build-meta.json（构建时由 ensureBuild 写入）；缺失返回 null。 */
 export function readBuildMeta() {
   if (!existsSync(BUILD_META_PATH)) return null;
@@ -48,25 +73,29 @@ export function readBuildMeta() {
   }
 }
 
-/** 写入 dist/build-meta.json（Git SHA + 源码 SHA-256），供 capture/visual:diff 追溯实际构建来源。 */
+/** 写入 dist/build-meta.json（Git SHA + 源码 SHA-256 + dist 资源哈希），供 capture/visual:diff 追溯实际构建来源。 */
 export function writeBuildMeta() {
   const meta = {
     ...gitRevision(),
     sourceHash: sourceHash(),
+    assetHash: distAssetsHash(),
     builtAt: new Date().toISOString(),
   };
   writeFileSync(BUILD_META_PATH, `${JSON.stringify(meta, null, 2)}\n`);
   return meta;
 }
 
-/** 校验 dist 构建元数据是否与当前 Git 提交和当前源码内容一致。 */
+/** 校验 dist 构建元数据是否与当前 Git 提交、当前源码与 dist 资源哈希一致。 */
 export function verifyBuildMeta() {
   const meta = readBuildMeta();
   if (!meta) return { ok: false, reason: "缺少 dist/build-meta.json，请先执行构建（visual:diff --capture 会自动构建）" };
   const revision = gitRevision();
   const currentHash = sourceHash();
   if (meta.sourceHash !== currentHash) {
-    return { ok: false, reason: "dist 资源与当前源码不一致（构建后源码已修改），请重新构建" };
+    return { ok: false, reason: "dist 构建所对应的源码与当前源码不一致（构建后源码已修改），请重新构建" };
+  }
+  if (!meta.assetHash || meta.assetHash !== distAssetsHash()) {
+    return { ok: false, reason: "dist 资源文件哈希与构建元数据不一致（构建产物被修改或缺失），请重新构建" };
   }
   if (revision.gitCommit && meta.gitCommit && meta.gitCommit !== revision.gitCommit) {
     return { ok: false, reason: `dist 构建提交 ${meta.gitCommit} 与当前提交 ${revision.gitCommit} 不一致` };

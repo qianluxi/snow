@@ -18,6 +18,24 @@ test("视觉差异：区域指标与 SSIM 可识别局部结构变化（专家�
       a: { width: number; height: number; channels: number; data: Uint8Array },
       b: { width: number; height: number; channels: number; data: Uint8Array },
     ) => number;
+    evaluateImageComparison: (
+      a: { width: number; height: number; channels: number; data: Uint8Array },
+      b: { width: number; height: number; channels: number; data: Uint8Array },
+      options?: {
+        maxMean?: number;
+        maxChanged?: number;
+        pixelThreshold?: number;
+        maxRegionMean?: number;
+        minSsim?: number;
+      },
+    ) => {
+      pass: boolean;
+      failedRegions: string[];
+      ssimPass: boolean;
+      meanAbsDiff: number;
+      changedRatio: number;
+      ssim: number;
+    };
   };
   const width = 8;
   const height = 8;
@@ -65,19 +83,58 @@ test("视觉差异：区域指标与 SSIM 可识别局部结构变化（专家�
   const badSize = { ...same, width: 4, data: new Uint8Array(4 * height * channels) };
   assert.throws(() => png.comparePngImages(base, badSize), /尺寸不一致/);
   assert.throws(() => png.comparePngRegions(base, badSize), /尺寸不一致/);
+
+  // 局部区域明显变化但全图均值很小时，区域规则必须单独判失败（专家意见4 四）。
+  const tiny = make(() => [5, 5, 5]);
+  const localPatch = make((x, y) => (x === 0 && y === 0 ? [255, 255, 255] : [5, 5, 5]));
+  const regionStrict = png.evaluateImageComparison(tiny, localPatch, {
+    maxMean: 6,
+    maxChanged: 0.2,
+    pixelThreshold: 24,
+    maxRegionMean: 5,
+    minSsim: 0,
+  });
+  assert.ok(regionStrict.meanAbsDiff < 6, "全局平均差应仍低于 6/255");
+  assert.equal(regionStrict.pass, false, "局部区域变化必须由区域指标拦截");
+  assert.ok(regionStrict.failedRegions.includes("skyMountains"), `应命中天空/远山区域：${regionStrict.failedRegions}`);
+  const regionLoose = png.evaluateImageComparison(tiny, localPatch, {
+    maxMean: 6,
+    maxChanged: 0.2,
+    pixelThreshold: 24,
+    maxRegionMean: 12,
+    minSsim: 0,
+  });
+  assert.equal(regionLoose.pass, true, "放宽区域阈值后同一差异应可通过");
+  const ssimStrict = png.evaluateImageComparison(tiny, localPatch, { minSsim: 0.999 });
+  assert.equal(ssimStrict.ssimPass, false, "结构相似性阈值应能单独拦截");
 });
 
 test("构建元数据校验：源码哈希确定且可检测过期构建（专家意见4 四）", async () => {
   const cdp = (await import(new URL("../scripts/lib/cdp.mjs", import.meta.url).href)) as {
     sourceHash: () => string;
-    verifyBuildMeta: () => { ok: boolean; reason?: string; meta?: { sourceHash?: string; gitCommit?: string } };
+    distAssetsHash: () => string | null;
+    verifyBuildMeta: () => {
+      ok: boolean;
+      reason?: string;
+      meta?: { sourceHash?: string; assetHash?: string; gitCommit?: string };
+    };
   };
   const first = cdp.sourceHash();
   const second = cdp.sourceHash();
   assert.match(first, /^[0-9a-f]{64}$/);
   assert.equal(first, second, "源码哈希应确定可复现");
+  const assetFirst = cdp.distAssetsHash();
+  const assetSecond = cdp.distAssetsHash();
+  if (assetFirst !== null) {
+    assert.match(assetFirst, /^[0-9a-f]{64}$/);
+    assert.equal(assetFirst, assetSecond, "dist 资源哈希应确定可复现");
+  }
   const check = cdp.verifyBuildMeta();
   assert.equal(typeof check.ok, "boolean");
-  if (check.ok) assert.equal(check.meta?.sourceHash, first);
-  else assert.equal(typeof check.reason, "string");
+  if (check.ok) {
+    assert.equal(check.meta?.sourceHash, first);
+    assert.equal(check.meta?.assetHash, assetFirst);
+  } else {
+    assert.equal(typeof check.reason, "string");
+  }
 });

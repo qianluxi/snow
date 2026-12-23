@@ -2326,8 +2326,8 @@ export function snowSurfaceFbm(x: number, z: number, octaves = 3): number {
     sum += valueNoise2D(fx, fz) * amp;
     norm += amp;
     amp *= 0.5;
-    fx = fx * 2.03 + 17.1;
-    fz = fz * 2.03 - 9.7;
+    fx = fx * FBM_OCTAVE_LACUNARITY + 17.1;
+    fz = fz * FBM_OCTAVE_LACUNARITY - 9.7;
   }
   return clamp(sum / norm, 0, 1);
 }

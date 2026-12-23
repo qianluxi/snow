@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import os from "node:os";
 import path from "node:path";
 import { gitRevision, parseOption, readBuildMeta, requireQualityArg, root, verifyBuildMeta } from "./lib/cdp.mjs";
-import { REGION_DEFS, comparePngImages, comparePngRegions, decodePng } from "./lib/png.mjs";
+import { REGION_DEFS, comparePngImages, comparePngRegions, decodePng, evaluateImageComparison } from "./lib/png.mjs";
 
 const argv = process.argv.slice(2);
 const log = (...parts) => console.log("[visual-diff]", ...parts);
@@ -143,15 +143,16 @@ function main() {
         log(`FAIL ${file} ${error}`);
         continue;
       }
-      const diff = comparePngImages(baselineImage, actualImage, pixelThreshold);
-      const regions = comparePngRegions(baselineImage, actualImage, pixelThreshold);
-      const ssimPass = diff.ssim >= minSsim;
-      const failedRegions = Object.entries(regions)
-        .filter(([, metrics]) => metrics.pixels > 0 && (metrics.meanAbsDiff > maxRegionMean || metrics.ssim < minSsim))
-        .map(([name]) => name);
-      const pass = diff.meanAbsDiff <= maxMean && diff.changedRatio <= maxChanged && ssimPass && failedRegions.length === 0;
+      const evaluation = evaluateImageComparison(baselineImage, actualImage, {
+        maxMean,
+        maxChanged,
+        pixelThreshold,
+        maxRegionMean,
+        minSsim,
+      });
+      const pass = evaluation.pass;
       if (!pass) failed += 1;
-      const worstRegion = Object.entries(regions)
+      const worstRegion = Object.entries(evaluation.regions)
         .filter(([, metrics]) => metrics.pixels > 0)
         .sort((a, b) => b[1].meanAbsDiff - a[1].meanAbsDiff)[0];
       results.push({
@@ -159,16 +160,63 @@ function main() {
         pass,
         width: actualImage.width,
         height: actualImage.height,
-        ...diff,
-        regions,
-        failedRegions,
+        ...evaluation,
       });
       log(
-        `${pass ? "PASS" : "FAIL"} ${file} meanAbs=${diff.meanAbsDiff.toFixed(2)}/255 ` +
-          `changed=${(diff.changedRatio * 100).toFixed(2)}% maxDiff=${diff.maxDiff} ssim=${diff.ssim.toFixed(4)} ` +
+        `${pass ? "PASS" : "FAIL"} ${file} meanAbs=${evaluation.meanAbsDiff.toFixed(2)}/255 ` +
+          `changed=${(evaluation.changedRatio * 100).toFixed(2)}% maxDiff=${evaluation.maxDiff} ssim=${evaluation.ssim.toFixed(4)} ` +
           `worstRegion=${worstRegion ? `${worstRegion[0]}:${worstRegion[1].meanAbsDiff.toFixed(2)}` : "none"}` +
-          (failedRegions.length ? ` regionFail=${failedRegions.join(",")}` : ""),
+          (evaluation.failedRegions.length ? ` regionFail=${evaluation.failedRegions.join(",")}` : ""),
       );
+    }
+
+    let goldenReport = null;
+    if (argv.includes("--compare-golden")) {
+      const goldenDir = path.join(root, "baselines", "golden", quality, variant);
+      if (!existsSync(goldenDir)) {
+        throw new Error(`visual-diff: 黄金基线目录不存在 ${goldenDir}（先用 --save-golden 保存历史基线）`);
+      }
+      const goldenFiles = [];
+      for (const file of files) {
+        const goldenFile = path.join(goldenDir, file);
+        const actualFile = path.join(actualDir, file);
+        if (!existsSync(goldenFile) || !existsSync(actualFile)) {
+          log(`GOLDEN SKIP ${file} 缺少黄金/实际截图`);
+          continue;
+        }
+        const goldenImage = decodePng(readFileSync(goldenFile));
+        const actualImage = decodePng(readFileSync(actualFile));
+        if (goldenImage.width !== actualImage.width || goldenImage.height !== actualImage.height) {
+          goldenFiles.push({ file, error: "尺寸不一致" });
+          log(`GOLDEN SKIP ${file} 尺寸不一致`);
+          continue;
+        }
+        const goldenEval = evaluateImageComparison(goldenImage, actualImage, {
+          maxMean: Number.POSITIVE_INFINITY,
+          maxChanged: 1,
+          pixelThreshold,
+          maxRegionMean: Number.POSITIVE_INFINITY,
+          minSsim: 0,
+        });
+        goldenFiles.push({
+          file,
+          width: actualImage.width,
+          height: actualImage.height,
+          meanAbsDiff: goldenEval.meanAbsDiff,
+          changedRatio: goldenEval.changedRatio,
+          maxDiff: goldenEval.maxDiff,
+          ssim: goldenEval.ssim,
+          regions: goldenEval.regions,
+        });
+        log(
+          `GOLDEN ${file} meanAbs=${goldenEval.meanAbsDiff.toFixed(2)}/255 ` +
+            `changed=${(goldenEval.changedRatio * 100).toFixed(2)}% ssim=${goldenEval.ssim.toFixed(4)}`,
+        );
+      }
+      goldenReport = {
+        dir: path.relative(root, goldenDir).split(path.sep).join("/"),
+        files: goldenFiles,
+      };
     }
 
     const report = {
@@ -187,6 +235,7 @@ function main() {
       buildMeta: readBuildMeta(),
       passed: failed === 0,
       files: results,
+      ...(goldenReport ? { golden: goldenReport } : {}),
     };
     const reportOption = parseOption(argv, "report");
     if (reportOption) {

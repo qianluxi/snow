@@ -209,6 +209,26 @@ export function comparePngRegions(a, b, pixelThreshold = 24) {
 }
 
 /**
+ * 纯函数：综合全局均值/变化比例/SSIM 与四区域指标，给出单张截图验收结论（专家意见4 四）。
+ * 即使局部区域变化未拉高全图平均差，区域均值或区域 SSIM 超限也会判失败。
+ */
+export function evaluateImageComparison(a, b, options = {}) {
+  const maxMean = Number.isFinite(options.maxMean) ? options.maxMean : 6;
+  const maxChanged = Number.isFinite(options.maxChanged) ? options.maxChanged : 0.2;
+  const pixelThreshold = Number.isFinite(options.pixelThreshold) ? options.pixelThreshold : 24;
+  const maxRegionMean = Number.isFinite(options.maxRegionMean) ? options.maxRegionMean : 8;
+  const minSsim = Number.isFinite(options.minSsim) ? options.minSsim : 0.9;
+  const diff = comparePngImages(a, b, pixelThreshold);
+  const regions = comparePngRegions(a, b, pixelThreshold);
+  const failedRegions = Object.entries(regions)
+    .filter(([, metrics]) => metrics.pixels > 0 && (metrics.meanAbsDiff > maxRegionMean || metrics.ssim < minSsim))
+    .map(([name]) => name);
+  const ssimPass = diff.ssim >= minSsim;
+  const pass = diff.meanAbsDiff <= maxMean && diff.changedRatio <= maxChanged && ssimPass && failedRegions.length === 0;
+  return { ...diff, regions, failedRegions, ssimPass, pass };
+}
+
+/**
  * 纯函数：比较两张同尺寸截图（按 RGB 通道，忽略 alpha）。
  * 返回 { meanAbsDiff (0–255), changedRatio (任一通道差 > pixelThreshold 的像素占比), maxDiff, ssim, pixels }。
  */

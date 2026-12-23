@@ -477,4 +477,10 @@
 - 渲染与碰撞的树宽/倾斜夹取集中到 `geometry.ts` 的 `TREE_WIDTH_MIN/MAX`、`TREE_TILT_LIMIT`、`treeVisualWidth/treeVisualTilt`，`renderer.ts addTrees` 与 `treeGeometry` 共用同一函数，避免两处 clamp 漂移；测试覆盖超界/NaN 输入与包络一致。
 - `snowPackHeight` 两侧雪堆外缘叠加 `snowBankWindFactor` 沿程风吹小雪脊调制（0.76–1.0），仍保持在 `heightAt` 物理高度场与幅度上界内；测试覆盖沿程起伏与左右对称。
 - `capture.mjs` / `bench.mjs` 在构建后读取 `dist/build-meta.json`，把实际构建的 `sourceHash` 与 `buildMeta` 写入 `capture.json` / `bench.json`（不再只记录仓库 `gitRevision()`），使基准报告可追溯实际运行产物。
-- 上述补充不新增 `test()` 声明（仍为 134 项），`npm run docs:check` 保持通过。
+
+第 3 轮复核补充（继续修正薄弱项，不重复前两轮）：
+- 从 `visual-diff.mjs` 抽出纯函数 `evaluateImageComparison` 到 `scripts/lib/png.mjs`：局部区域均值/SSIM 超限时即使全图 `meanAbsDiff < 6/255` 也明确判失败；新增测试用单像素局部变化验证“全图均值合格但区域拦截”和 SSIM 单独拦截。
+- `visual-diff` 新增 `--compare-golden`：读取 `baselines/golden/<quality>/<variant>` 与实际截图逐张输出前后 `meanAbsDiff/changedRatio/SSIM/区域` 对照并写入报告 `golden` 段（不改变现有基线 PASS/FAIL 门禁）。
+- 构建元数据新增 `assetHash = distAssetsHash()`（对 `dist` 除 `build-meta.json` 外实际产物做 SHA-256），`verifyBuildMeta()` 同时校验 Git 提交、`sourceHash`、`assetHash`，防止构建后产物被替换/缺失；源码哈希与资源哈希均在测试中验证确定性。
+- `snowSurfaceFbm` 倍频使用 `FBM_OCTAVE_LACUNARITY` 常量而非重复字面量 `2.03`，与 `snowFbmFinestWavelength` 保持同一参数来源。
+- 本轮未新增 `test()` 声明（仍为 134 项），通过既有测试追加局部超限/资源哈希断言；README/graphics-plan 统计同步并由 `npm run docs:check` 校验。
