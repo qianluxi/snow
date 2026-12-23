@@ -2967,6 +2967,14 @@ export function buildOutdoorSnowfieldGeometry(tokens: WeatherTokens): THREE.Buff
 export function buildOutdoorEnvironmentScene(tokens: WeatherTokens): THREE.Scene {
   const palette = outdoorEnvironmentTokens(tokens);
   const scene = new THREE.Scene();
+  const fogColor = new THREE.Color(tokens.fogColor);
+  const cloudLit = fogColor
+    .clone()
+    .lerp(new THREE.Color(STYLE.ridgeSnowCrest), 0.78)
+    .lerp(new THREE.Color(tokens.sunColor), 0.18);
+  const cloudShade = fogColor.clone().lerp(new THREE.Color(tokens.skyZenith), 0.28);
+  const sunStrength =
+    clamp(0.55 + (1 - tokens.sunHeightScale) * 0.55, 0.35, 1.1) * (1 - tokens.cloudCover * 0.35);
   const skyGeo = new THREE.SphereGeometry(50, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -2975,11 +2983,11 @@ export function buildOutdoorEnvironmentScene(tokens: WeatherTokens): THREE.Scene
       uNadir: { value: new THREE.Color(tokens.skyNadir) },
       uSunDir: { value: new THREE.Vector3(palette.sunDir.x, palette.sunDir.y, palette.sunDir.z).normalize() },
       uSunColor: { value: new THREE.Color(tokens.sunColor) },
-      uCloudColor: { value: new THREE.Color(STYLE.ridgeSnowCrest) },
-      uCloudShade: { value: new THREE.Color(tokens.skyHorizon) },
+      uCloudColor: { value: cloudLit },
+      uCloudShade: { value: cloudShade },
       uCloudCover: { value: tokens.cloudCover },
-      uSunStrength: { value: 0.8 },
-      uFogColor: { value: new THREE.Color(tokens.fogColor) },
+      uSunStrength: { value: sunStrength },
+      uFogColor: { value: fogColor.clone() },
       uTime: { value: 0 },
     },
     vertexShader: SKY_VERTEX_SHADER,
@@ -3006,24 +3014,31 @@ export function buildOutdoorEnvironmentScene(tokens: WeatherTokens): THREE.Scene
     fog: false,
     side: THREE.DoubleSide,
   });
+  // 远山几何只构建一次（含按真实坡度/海拔/太阳方向的顶点色），四向共享几何与材质，仅旋转实例。
+  const rangeGeo = buildOutdoorMountainGeometry(tokens, 0);
   for (let i = 0; i < 4; i++) {
-    const range = new THREE.Mesh(buildOutdoorMountainGeometry(tokens, (i / 4) * Math.PI * 2), mountainMat);
+    const range = new THREE.Mesh(rangeGeo, mountainMat);
     range.name = `env-distant-range-${i}`;
+    range.rotation.y = (i / 4) * Math.PI * 2;
     mountainGroup.add(range);
   }
   scene.add(mountainGroup);
   return scene;
 }
 
-/** 释放程序化环境场景的几何/材质与贴图。 */
+/** 释放程序化环境场景的几何/材质与贴图（共享几何/材质按引用去重，只释放一次）。 */
 export function disposeEnvironmentScene(scene: THREE.Scene): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
   scene.traverse((object) => {
     const mesh = object as THREE.Mesh;
-    if (mesh.geometry) mesh.geometry.dispose();
+    if (mesh.geometry) geometries.add(mesh.geometry);
     const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
-    if (Array.isArray(material)) material.forEach((entry) => entry.dispose());
-    else if (material) material.dispose();
+    if (Array.isArray(material)) material.forEach((entry) => materials.add(entry));
+    else if (material) materials.add(material);
   });
+  for (const geometry of geometries) geometry.dispose();
+  for (const material of materials) material.dispose();
   scene.clear();
 }
 

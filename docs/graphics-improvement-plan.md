@@ -489,3 +489,8 @@
 - 修复 `bench` 真机/高分辨率采样会覆盖仓库默认 `baselines/<quality>/bench.json` 的问题：新增纯函数模块 `scripts/lib/perf.mjs`（`benchVariantName` / `benchOutputRelativePath`），默认 1280×800 软件档仍写基线路径，非默认分辨率或 `--gpu` 自动落 `baselines/<quality>/<variant>/bench.json`，并支持 `--out=<json>` 显式覆盖；`tests/bench-output.test.ts` 覆盖默认/720×1280/2560×1440/真机 GPU/组合变体/自定义输出路径。
 - `bench.mjs` 新增 `BENCH_TIMEOUT_MS` 可配置总超时（默认 180000 ms，供真机高分辨率采样按需放宽），报告增加 `outputPath` 便于追溯采样落盘位置。
 - 本轮新增 1 个 `test()` 声明（`tests/bench-output.test.ts`），测试统计更新为 135 项；README/graphics-plan 同步并保持 `npm run docs:check` 通过。
+
+第 5 轮复核补充（继续修正薄弱项，不重复前四轮）：
+- 户外环境场景的四向远山原先分别构建 4 份 `distantMountainGeometry` 变换几何；现只构建 1 份带真实坡度/海拔/太阳方向着色的远景几何与 1 份材质，四个网格共享几何并按 `rotation.y` 旋转实例，减少重复顶点/颜色计算与内存。`disposeEnvironmentScene` 改为用 `Set` 按引用去重释放共享几何/材质，避免重复 dispose。
+- 环境天空的 `uCloudColor`/`uCloudShade`/`uSunStrength` 改为与主渲染 `applySkyUniforms` 同一公式（雾色混合雪白与太阳暖色/天顶色、随太阳高度与云量变化），不再使用固定雪白云色与固定 0.8 强度；测试校验公式一致与云色非固定值。
+- 现有测试内追加共享几何/四向旋转/去重释放与天空 uniform 断言，未新增 `test()` 声明（仍为 135 项）。

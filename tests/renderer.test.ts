@@ -1854,6 +1854,17 @@ test("户外环境贴图：程序化天空/太阳/雪山/雪地场景替代 Room
   assert.ok(sky.material instanceof THREE.ShaderMaterial && sky.material.side === THREE.BackSide, "环境天空应为内视渐变穹顶");
   assert.equal(sky.material.fragmentShader, SKY_FRAGMENT_SHADER, "环境天空应复用实际游戏天空 Shader");
   assert.equal(sky.material.uniforms.uCloudCover?.value, tokens.cloudCover, "环境天空云量应随天气变化");
+  const expectedSunStrength = Math.min(1.1, Math.max(0.35, 0.55 + (1 - tokens.sunHeightScale) * 0.55)) * (1 - tokens.cloudCover * 0.35);
+  assert.ok(
+    Math.abs(sky.material.uniforms.uSunStrength.value - expectedSunStrength) < 1e-9,
+    "环境天空太阳光晕强度应与实际游戏 applySkyUniforms 一致",
+  );
+  assert.ok(
+    sky.material.uniforms.uCloudColor.value instanceof THREE.Color &&
+      sky.material.uniforms.uCloudShade.value instanceof THREE.Color &&
+      !sky.material.uniforms.uCloudColor.value.equals(new THREE.Color(STYLE.ridgeSnowCrest)),
+    "环境天空云色应随天气/太阳色混合，而非固定雪白",
+  );
   assert.equal(ground.userData.surface, "snowfield-heightAt", "环境雪面应来自 heightAt 采样");
   const groundPos = ground.geometry.getAttribute("position");
   assert.ok(groundPos.count >= 200 && ground.geometry.getAttribute("color"), "环境雪面应有起伏采样与顶点着色");
@@ -1865,15 +1876,27 @@ test("户外环境贴图：程序化天空/太阳/雪山/雪地场景替代 Room
   }
   assert.ok(maxSnowY - minSnowY > 0.05, "环境雪面应体现真实高度场起伏");
   assert.ok(mountains.children.length >= 4, "环状远山应覆盖全方向");
-  for (const child of mountains.children) {
-    const mesh = child as THREE.Mesh;
+  const mountainMeshes = mountains.children.map((child) => child as THREE.Mesh);
+  const sharedRangeGeometry = mountainMeshes[0].geometry;
+  const rotations = new Set<number>();
+  for (const mesh of mountainMeshes) {
     const pos = mesh.geometry.getAttribute("position");
     assert.equal(pos.count, DISTANT_RANGE.columns * DISTANT_RANGE.rows, "应复用实际远景二维山体网格");
     assert.ok(mesh.geometry.getAttribute("color"), "远山应继承按坡度/海拔/太阳方向的着色");
+    assert.equal(mesh.geometry, sharedRangeGeometry, "四向远山应共享同一几何，避免重复构建");
+    rotations.add(mesh.rotation.y);
   }
+  assert.equal(rotations.size, 4, "四向远山应通过旋转实例覆盖全方向");
+  const sharedGeometryDispose = sharedRangeGeometry.dispose.bind(sharedRangeGeometry);
+  let sharedDisposeCount = 0;
+  sharedRangeGeometry.dispose = () => {
+    sharedDisposeCount += 1;
+    sharedGeometryDispose();
+  };
   const rockCount = scene.children.length;
   assert.ok(rockCount >= 3);
   disposeEnvironmentScene(scene);
+  assert.equal(sharedDisposeCount, 1, "共享远山几何在 dispose 时应按引用去重只释放一次");
   assert.equal(scene.children.length, 0, "dispose 后场景应清空");
 });
 
