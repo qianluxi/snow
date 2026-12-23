@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as THREE from "three";
 import {
   POSTFX_CONFIG,
   POSTFX_GRADE_FRAGMENT_SHADER,
@@ -246,6 +247,44 @@ test("视觉指标脚本：空旷天空/远山边缘/雪面变化/森林连通�
   // 已知终点门屏幕区域被几何 mask：门所在区域的强边缘不计入远山 mountainEdge。
   const gateRegion = metrics.FINISH_GATE_SCREEN_MASK;
   assert.ok(gateRegion.y0 > 0.5, "终点门屏幕遮罩应位于默认 mountainEdge 上部统计区（y≤0.5）之外，避免门边缘混入");
+  // 纯几何投影校验：z830 固定机位下，低矮终点门四角投影必须完全落入已知 mask 且位于上半画面（y≤0.5）下方。
+  const gateZ = FINISH_Z;
+  const gateX = 0;
+  const gateGround = heightAt(gateX, gateZ);
+  const camZ = gateZ - 10.5;
+  const camX = gateX - 1.9;
+  const camY = Math.max(gateGround + 5.6 + 6 * 0.045, heightAt(camX, camZ) + 2.2);
+  const cam = new THREE.PerspectiveCamera(62 + Math.min(6 / 40, 1) * 11, 1280 / 800, 0.1, 1700);
+  cam.position.set(camX, camY, camZ);
+  cam.lookAt(new THREE.Vector3(gateX, gateGround + 1.2, gateZ + 8 + Math.min(6 * 0.12, 5)));
+  cam.updateMatrixWorld();
+  cam.updateProjectionMatrix();
+  const spec = finishGateSpec();
+  let gateMinX = 1;
+  let gateMaxX = 0;
+  let gateMinY = 1;
+  let gateMaxY = 0;
+  const projectGate = (x: number, y: number, z: number): void => {
+    const p = new THREE.Vector3(x, y, z).project(cam);
+    const sx = (p.x + 1) / 2;
+    const sy = (1 - p.y) / 2;
+    gateMinX = Math.min(gateMinX, sx);
+    gateMaxX = Math.max(gateMaxX, sx);
+    gateMinY = Math.min(gateMinY, sy);
+    gateMaxY = Math.max(gateMaxY, sy);
+  };
+  const gateCenterGround = heightAt(0, spec.z);
+  for (const side of [-1, 1]) {
+    const ground = heightAt(side * spec.halfSpan, spec.z);
+    projectGate(side * spec.halfSpan, ground, spec.z);
+    projectGate(side * spec.halfSpan, ground + spec.poleHeight, spec.z);
+    for (const y of [spec.bannerBottom, spec.bannerTop]) {
+      projectGate(side * spec.halfSpan, gateCenterGround + y, spec.z);
+    }
+  }
+  assert.ok(gateMinX >= gateRegion.x0 - 1e-3 && gateMaxX <= gateRegion.x1 + 1e-3, `门投影 x 应落入 mask：${gateMinX.toFixed(3)}–${gateMaxX.toFixed(3)}`);
+  assert.ok(gateMinY >= gateRegion.y0 - 1e-3 && gateMaxY <= gateRegion.y1 + 1e-3, `门投影 y 应落入 mask：${gateMinY.toFixed(3)}–${gateMaxY.toFixed(3)}`);
+  assert.ok(gateMinY > 0.5, `低矮终点门应完全位于上半画面下方：minY=${gateMinY.toFixed(3)}`);
   const gateEdges = make(64, 64, (x, y) => {
     const px = (x + 0.5) / 64;
     const py = (y + 0.5) / 64;
