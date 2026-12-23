@@ -472,3 +472,9 @@
 | 六-3 测试统计不一致 | 新增 `scripts/test-stats.mjs`（`npm run docs:check`）统计 `test()` 声明数并校验 README 与本文档；当前源码声明与运行均为 134 项 | `scripts/test-stats.mjs` / `package.json` / `README.md` / `docs/graphics-improvement-plan.md` |
 
 验证记录（仅命令行/静态，未启动 GUI 或截图）：`npm run typecheck`、`npm test`（134/134 通过）、`npm run build`、`npm run docs:check`、`npm run visual:diff -- --self-test` 均退出码 0；真实 GPU 帧率与新的截图基线需在有浏览器的环境用 `bench --gpu` 与 `capture`/`visual:diff --capture` 重出，未在本次静态验证中伪造。
+
+第 2 轮复核补充（保留第 1 轮已通过项，仅修正薄弱点）：
+- 渲染与碰撞的树宽/倾斜夹取集中到 `geometry.ts` 的 `TREE_WIDTH_MIN/MAX`、`TREE_TILT_LIMIT`、`treeVisualWidth/treeVisualTilt`，`renderer.ts addTrees` 与 `treeGeometry` 共用同一函数，避免两处 clamp 漂移；测试覆盖超界/NaN 输入与包络一致。
+- `snowPackHeight` 两侧雪堆外缘叠加 `snowBankWindFactor` 沿程风吹小雪脊调制（0.76–1.0），仍保持在 `heightAt` 物理高度场与幅度上界内；测试覆盖沿程起伏与左右对称。
+- `capture.mjs` / `bench.mjs` 在构建后读取 `dist/build-meta.json`，把实际构建的 `sourceHash` 与 `buildMeta` 写入 `capture.json` / `bench.json`（不再只记录仓库 `gitRevision()`），使基准报告可追溯实际运行产物。
+- 上述补充不新增 `test()` 声明（仍为 134 项），`npm run docs:check` 保持通过。

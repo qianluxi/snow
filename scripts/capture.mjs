@@ -1,6 +1,16 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { BrowserSession, ensureBuild, gitRevision, parseOption, requireQualityArg, root, sleep, waitFor } from "./lib/cdp.mjs";
+import {
+  BrowserSession,
+  ensureBuild,
+  gitRevision,
+  parseOption,
+  readBuildMeta,
+  requireQualityArg,
+  root,
+  sleep,
+  waitFor,
+} from "./lib/cdp.mjs";
 
 const argv = process.argv.slice(2);
 const log = (...parts) => console.log("[capture]", ...parts);
@@ -16,8 +26,6 @@ const POSES = [
 ];
 
 async function main() {
-  // 在写任何基线文件前记录源码提交，保证报告中的 SHA 对应生成本批截图的代码版本。
-  const revision = gitRevision();
   const quality = requireQualityArg(argv, "capture");
   const seed = Number(parseOption(argv, "seed") ?? process.env.CAPTURE_SEED ?? 20261219);
   const width = Number(parseOption(argv, "width") ?? 1280);
@@ -45,6 +53,15 @@ async function main() {
   if (Math.round(width) !== 1280 || Math.round(height) !== 800) autoParts.push(`${Math.round(width)}x${Math.round(height)}`);
   const outSub = outOption !== null && outOption.trim() !== "" ? outOption.trim() : autoParts.join("-");
   if (!skipBuild) await ensureBuild(log);
+  // 在写任何基线文件前记录实际构建元数据（Git SHA + 源码 SHA-256），让 capture.json 可追溯运行产物。
+  const buildMeta = readBuildMeta();
+  const revision = buildMeta
+    ? {
+        gitCommit: buildMeta.gitCommit ?? null,
+        gitBranch: buildMeta.gitBranch ?? null,
+        gitDirty: buildMeta.gitDirty ?? null,
+      }
+    : gitRevision();
 
   const session = new BrowserSession({ log, windowSize: `${Math.round(width)},${Math.round(height)}` });
   try {
@@ -121,6 +138,8 @@ async function main() {
       width: Math.round(width),
       height: Math.round(height),
       ...revision,
+      sourceHash: buildMeta?.sourceHash ?? null,
+      buildMeta: buildMeta ?? null,
       generatedAt: new Date().toISOString(),
       rendererInfo: telemetry?.rendererInfo ?? null,
       captureHook: "__snowCapture",

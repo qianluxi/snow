@@ -37,6 +37,8 @@ import {
   TREE_TRUNK_HEIGHT,
   TREE_TRUNK_TOP_RADIUS,
   rockGeometry,
+  treeVisualTilt,
+  treeVisualWidth,
 } from "../world/geometry.ts";
 import { mulberry32, type Rock, type Tree, type World } from "../world/mountain.ts";
 
@@ -4292,8 +4294,9 @@ export class Renderer {
       bucket.trees.push(tree);
     }
 
-    const treeWidth = (tree: Tree): number => (Number.isFinite(tree.width) ? clamp(tree.width as number, 0.7, 1.3) : 1);
-    const treeTilt = (tree: Tree): number => (Number.isFinite(tree.tilt) ? clamp(tree.tilt as number, -0.2, 0.2) : 0);
+    // 与 geometry.ts 共用同一宽度/倾斜夹取规则，避免渲染与碰撞包络漂移（专家意见4 三-问题2）。
+    const treeWidth = (tree: Tree): number => treeVisualWidth(tree);
+    const treeTilt = (tree: Tree): number => treeVisualTilt(tree);
 
     let trunkIndex = 0;
     for (const tree of world.trees) {

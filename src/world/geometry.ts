@@ -13,6 +13,25 @@ export const ROCK_HALF_HEIGHT_FACTOR = 0.85;
 export const ROCK_RADIUS_X_FACTOR = 1.25;
 export const ROCK_RADIUS_Z_FACTOR = 1.0;
 
+/** 树冠宽度系数与倾斜角（rad）的渲染/碰撞共用夹取范围（专家意见4 三-问题2）。 */
+export const TREE_WIDTH_MIN = 0.7;
+export const TREE_WIDTH_MAX = 1.3;
+export const TREE_TILT_LIMIT = 0.2;
+
+function clampValue(value: number, min: number, max: number): number {
+  return value < min ? min : value > max ? max : value;
+}
+
+/** 纯函数：渲染与碰撞共用的树冠宽度系数；非有限输入按 1。 */
+export function treeVisualWidth(tree: { width?: number }): number {
+  return Number.isFinite(tree.width) ? clampValue(tree.width as number, TREE_WIDTH_MIN, TREE_WIDTH_MAX) : 1;
+}
+
+/** 纯函数：渲染与碰撞共用的树体倾斜角（rad）；非有限输入按 0。 */
+export function treeVisualTilt(tree: { tilt?: number }): number {
+  return Number.isFinite(tree.tilt) ? clampValue(tree.tilt as number, -TREE_TILT_LIMIT, TREE_TILT_LIMIT) : 0;
+}
+
 export interface TreeGeometry {
   trunk: { radius: number; yMin: number; yMax: number };
   canopy: { baseRadius: number; yMin: number; yMax: number };
@@ -36,10 +55,6 @@ export interface PlayerCapsule {
   radius: number;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return value < min ? min : value > max ? max : value;
-}
-
 /**
  * 树：树干圆柱从地表 y 起，树冠圆锥底在 1.0*scale、顶在 4.4*scale。
  * 渲染宽度系数 width（0.7–1.3）与倾斜 tilt（±0.2 rad）同步纳入水平包围半径与倾斜偏移，
@@ -49,8 +64,8 @@ export function treeGeometry(
   tree: Pick<Tree, "y" | "scale"> & Partial<Pick<Tree, "width" | "tilt">>,
 ): TreeGeometry {
   const s = tree.scale;
-  const width = clamp(Number.isFinite(tree.width) ? (tree.width as number) : 1, 0.7, 1.3);
-  const tilt = clamp(Number.isFinite(tree.tilt) ? (tree.tilt as number) : 0, -0.2, 0.2);
+  const width = treeVisualWidth(tree);
+  const tilt = treeVisualTilt(tree);
   const canopyBottom = tree.y + TREE_CANOPY_BASE * s;
   const canopyTop = tree.y + (TREE_CANOPY_BASE + TREE_CANOPY_HEIGHT) * s;
   // 渲染时绕 x 轴 tilt*0.45、绕 z 轴 tilt 倾斜；取树冠顶部最大高度估算水平偏移上界。

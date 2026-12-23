@@ -9,6 +9,7 @@ import {
   sampleProfile,
   sideHeight,
   slopeDegAt,
+  snowBankWindFactor,
   snowPackHeight,
 } from "../src/sim/heightfield.ts";
 import { FINISH_Z, PLATFORM_END } from "../src/config.ts";
@@ -97,6 +98,18 @@ test("雪道横向起伏与两侧雪堆进入物理高度场，渲染与 heightA
   assert.ok(snowPackHeight(hw * 1.6, z) < snowPackHeight(hw * 0.95, z), "越过雪道外缘积雪堆应回落");
   assert.ok(Math.abs(snowPackHeight(hw * 0.7, z) - snowPackHeight(-hw * 0.7, z)) < 1e-12, "横向起伏应左右对称");
   assert.ok(Number.isFinite(snowPackHeight(Number.NaN, Number.NaN)));
+  // 雪堆外缘沿 z 有风吹小雪脊调制（专家意见4 二-4），幅度受控且可重复。
+  let windMin = Number.POSITIVE_INFINITY;
+  let windMax = Number.NEGATIVE_INFINITY;
+  for (let zz = 100; zz <= 800; zz += 15) {
+    const factor = snowBankWindFactor(zz);
+    assert.ok(factor >= 0.76 - 1e-9 && factor <= 1 + 1e-9, `风吹雪脊系数应在 [0.76,1]，实际 ${factor}`);
+    windMin = Math.min(windMin, factor);
+    windMax = Math.max(windMax, factor);
+  }
+  assert.ok(windMax - windMin > 0.2, "沿雪道方向应有风吹雪脊的高低起伏");
+  assert.equal(snowBankWindFactor(415), snowBankWindFactor(415));
+  assert.ok(Number.isFinite(snowBankWindFactor(Number.NaN)));
   for (let zz = 95; zz <= 830; zz += 35) {
     const half = corridorHalfWidth(zz);
     for (const t of [0, 0.4, 0.75, 0.95, 1.2, 2]) {

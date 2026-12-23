@@ -1,6 +1,16 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { BrowserSession, ensureBuild, gitRevision, parseOption, requireQualityArg, root, sleep, waitFor } from "./lib/cdp.mjs";
+import {
+  BrowserSession,
+  ensureBuild,
+  gitRevision,
+  parseOption,
+  readBuildMeta,
+  requireQualityArg,
+  root,
+  sleep,
+  waitFor,
+} from "./lib/cdp.mjs";
 
 const argv = process.argv.slice(2);
 const log = (...parts) => console.log("[bench]", ...parts);
@@ -34,6 +44,14 @@ async function main() {
     );
   }
   if (!skipBuild) await ensureBuild(log);
+  const buildMeta = readBuildMeta();
+  const revision = buildMeta
+    ? {
+        gitCommit: buildMeta.gitCommit ?? null,
+        gitBranch: buildMeta.gitBranch ?? null,
+        gitDirty: buildMeta.gitDirty ?? null,
+      }
+    : gitRevision();
 
   log(`渲染模式=${useGpu ? "真实 GPU（不加 swiftshader 参数）" : "swiftshader 软件"} 视口=${Math.round(width)}x${Math.round(height)}`);
   const session = new BrowserSession({
@@ -115,7 +133,9 @@ async function main() {
       width: Math.round(width),
       height: Math.round(height),
       requestedGpu: useGpu,
-      ...gitRevision(),
+      ...revision,
+      sourceHash: buildMeta?.sourceHash ?? null,
+      buildMeta: buildMeta ?? null,
       capturedAt: new Date().toISOString(),
       software,
       rendererInfo: telemetry.rendererInfo ?? null,

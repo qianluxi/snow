@@ -15,13 +15,18 @@ import {
   TREE_CANOPY_BASE,
   TREE_CANOPY_HEIGHT,
   TREE_CANOPY_RADIUS,
+  TREE_TILT_LIMIT,
   TREE_TRUNK_BOTTOM_RADIUS,
   TREE_TRUNK_HEIGHT,
+  TREE_WIDTH_MAX,
+  TREE_WIDTH_MIN,
   playerCapsule,
   rockCollisionRadius,
   rockGeometry,
   treeCollisionRadius,
   treeGeometry,
+  treeVisualTilt,
+  treeVisualWidth,
 } from "../src/world/geometry.ts";
 import type { Rock, Tree, World } from "../src/world/mountain.ts";
 
@@ -167,6 +172,17 @@ test("树木碰撞包围体包含宽度与倾斜，远近 LOD 共用同一约束
   const fallback = treeGeometry({ y: 0, scale: 1.5, width: Number.NaN, tilt: Number.NaN });
   assert.equal(fallback.canopy.baseRadius, treeGeometry({ y: 0, scale: 1.5 }).canopy.baseRadius);
   assert.equal(fallback.horizontalOffset, 0);
+  // 渲染与碰撞共用同一夹取函数/上下限，超界宽度与倾斜不会导致视觉包络漂移。
+  assert.equal(treeVisualWidth({ width: 99 }), TREE_WIDTH_MAX);
+  assert.equal(treeVisualWidth({ width: -99 }), TREE_WIDTH_MIN);
+  assert.equal(treeVisualWidth({}), 1);
+  assert.equal(treeVisualTilt({ tilt: 99 }), TREE_TILT_LIMIT);
+  assert.equal(treeVisualTilt({ tilt: -99 }), -TREE_TILT_LIMIT);
+  assert.equal(treeVisualTilt({}), 0);
+  const extreme = treeGeometry({ y: 0, scale: 1.5, width: 99, tilt: 99 });
+  const clamped = treeGeometry({ y: 0, scale: 1.5, width: TREE_WIDTH_MAX, tilt: TREE_TILT_LIMIT });
+  assert.equal(extreme.canopy.baseRadius, clamped.canopy.baseRadius);
+  assert.equal(extreme.horizontalOffset, clamped.horizontalOffset);
   // 碰撞不随渲染 LOD 变化：最远距离与近景同树得到同一包围半径。
   const farTree = makeTree({ scale: 1.5, width: 1.2, tilt: -0.18 });
   assert.equal(
