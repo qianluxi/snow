@@ -48,6 +48,7 @@ import {
   DISTANT_GRID_SPACING,
   DISTANT_MOUNTAIN_DETAIL_GLSL,
   applyDistantMountainDetailShader,
+  applyRidgeDetailShader,
   createTorsoGeometry,
   deterministicReplayPoses,
   distantGeometryMinNoiseWavelength,
@@ -2013,6 +2014,23 @@ test("远景二维山体：高度场有纵深/峰谷、法线由真实坡度计�
   assert.ok(detailShader.fragmentShader.includes("distantDetailFbm(vDistantWorld.xz * 0.095)"));
   assert.ok(detailShader.fragmentShader.includes("mix(0.91, 1.09, distantFine)"));
   assert.ok(detailShader.fragmentShader.includes("distantRock * 0.16"), "远景裸岩纹理保持克制，避免拉高 z350/z140 基线 MAE");
+  // 近景山脊片元细节：3-octave fBm + uRidgeFinish 由相机沿程驱动（不再依赖易误判的世界 z），仅保留局部坐标 varying。
+  const ridgeMat = new THREE.MeshBasicMaterial();
+  applyRidgeDetailShader(ridgeMat);
+  assert.equal(ridgeMat.customProgramCacheKey(), "ridge-detail-forest-v1");
+  assert.equal((ridgeMat.userData.ridgeFinishUniform as { value: number }).value, 0);
+  const ridgeShader = {
+    uniforms: {},
+    vertexShader: "#include <common>\n#include <begin_vertex>",
+    fragmentShader: "#include <common>\n#include <color_fragment>",
+  } as unknown as THREE.WebGLProgramParametersWithUniforms;
+  ridgeMat.onBeforeCompile(ridgeShader, {} as unknown as THREE.WebGLRenderer);
+  assert.ok(ridgeShader.vertexShader.includes("vRidgeLocal = position.xy;"));
+  assert.ok(!ridgeShader.vertexShader.includes("vRidgeWorld"), "应移除未使用的世界坐标 varying");
+  assert.ok(ridgeShader.fragmentShader.includes("uniform float uRidgeFinish;"));
+  assert.ok(ridgeShader.fragmentShader.includes("float ridgeFinish = uRidgeFinish;"));
+  assert.ok(ridgeShader.fragmentShader.includes("ridgeDetailFbm"), "山脊应使用多倍频 fBm 岩雪纹理");
+  assert.ok(ridgeShader.fragmentShader.includes("ridgeForestPatch"), "终点段山脚林带应随终点进度渐入");
 });
 
 test("雪面四层材质：低频雪包打破重复、雪道两侧积雪堆积且中心平整、只改着色不改物理高度（专家意见3 四）", () => {

@@ -245,6 +245,7 @@ test("视觉指标脚本：空旷天空/远山边缘/雪面变化/森林连通�
   assert.ok(metrics.analyzeImage(variedSnow).snowStd > metrics.analyzeImage(flatSnow).snowStd * 10);
   // 已知终点门屏幕区域被几何 mask：门所在区域的强边缘不计入远山 mountainEdge。
   const gateRegion = metrics.FINISH_GATE_SCREEN_MASK;
+  assert.ok(gateRegion.y0 > 0.5, "终点门屏幕遮罩应位于默认 mountainEdge 上部统计区（y≤0.5）之外，避免门边缘混入");
   const gateEdges = make(64, 64, (x, y) => {
     const px = (x + 0.5) / 64;
     const py = (y + 0.5) / 64;
