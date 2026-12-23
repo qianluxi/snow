@@ -790,10 +790,11 @@ export interface DistantRangeSpec {
 export const DISTANT_RANGE: DistantRangeSpec = {
   minX: -1125,
   maxX: 1125,
-  columns: 151,
+  // 远山细分：相对基线 151×33 网格至少翻倍（301×65，横向间距 7.5 m），消除折纸面片轮廓。
+  columns: 301,
   minZ: 780,
   maxZ: 1260,
-  rows: 33,
+  rows: 65,
   seed: 0x4d2a17,
 };
 
@@ -803,12 +804,13 @@ export const DISTANT_GRID_SPACING = (DISTANT_RANGE.maxX - DISTANT_RANGE.minX) / 
 export const DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR = 4;
 /**
  * 远景几何高度场只保留网格可靠表达的大/中尺度分量（专家意见4 三-问题1）。
- * 所有分量最细波长均 ≥ 4×15 m；更细的岩石/雪脊交给片元细节 Shader。
+ * 所有分量最细波长均 ≥ 4×网格间距（≈30 m）；更细的岩石/雪脊交给片元细节 Shader。
  */
 export const DISTANT_GEOMETRY_NOISE = {
   large: { fx: 0.085, fz: 0.085, octaves: 3, amp: 86 },
   ridged: { fx: 0.14, fz: 0.07, octaves: 2, amp: 104 },
   mid: { fx: 0.12, fz: 0.1, octaves: 2, amp: 50 },
+  detail: { fx: 0.21, fz: 0.17, octaves: 2, amp: 14 },
 } as const;
 
 /** 纯函数：远景几何噪声分量中的最小世界波长（m）。 */
@@ -3981,6 +3983,7 @@ export class Renderer {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
+    applyRidgeDetailShader(mat);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = `ridge-${spec.z}`;
     mesh.renderOrder = spec.renderOrder;
