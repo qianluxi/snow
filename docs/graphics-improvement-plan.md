@@ -444,7 +444,7 @@
 ### 10.3 本轮验证记录（实际执行）
 
 - `npm run typecheck`、`npm run build`：通过。
-- `npm test`：**134 项**全部通过（含专家意见 4：天空卷云/增强太阳光晕、远景山体几何噪声带限与片元细节 Shader、雪道横向雪包进入 heightAt、森林密度带与连续林线、树宽/倾斜碰撞包围体、天气全矩阵与 low 全时段补偿、环境场景复用真实天空/远山/雪面、区域 SSIM 视觉差异工具与构建元数据校验等断言）。
+- `npm test`：**135 项**全部通过（含专家意见 4：天空卷云/增强太阳光晕、远景山体几何噪声带限与片元细节 Shader、雪道横向雪包进入 heightAt、森林密度带与连续林线、树宽/倾斜碰撞包围体、天气全矩阵与 low 全时段补偿、环境场景复用真实天空/远山/雪面、区域 SSIM 视觉差异工具与构建元数据校验等断言）。
 - 截图基线：用提交 `7287c7c` 构建重出（capture.json/bench.json 均 `gitDirty=false`）——`low/med/high` 各 7 张 + `med/dusk`、`med/storm`、`med/1024x768`、`med/720x1280` 各 7 张，共 49 张；人工复检白天/黄昏/暴雪/竖屏：天空连续渐变无水平色带、远山雪峰与冷蓝阴影/暖色地平线衔接、后段无浮空山体或平涂雾带、暴雪远山淡入雾中。
 - `npm run visual:diff -- --self-test` 通过；对上述 7 组配置逐组 `--capture` 重捕获比对全部 PASS（每组 7 张，阈值 mean≤6/255、changed≤20%）。
 - `npm run bench -- --quality=low|med|high` 重跑：swiftshader 下 draw calls `223 / 376 / 377`（E18 为 205/332/334），triangles `≈343k / 424k / 424k`，textures `6 / 8 / 10`；软件渲染 rAF 数值不代表真机帧率，真机按 `docs/perf-checklist.md` 人工采样。
@@ -469,9 +469,9 @@
 | 四 视觉差异检测验收偏松 + `--no-build` 隐患 | `visual-diff --capture` 移除 `--no-build` 自动构建；`ensureBuild` 写 `dist/build-meta.json`（Git SHA + 源码 SHA-256），捕获后 `verifyBuildMeta()` 校验；`png.mjs` 新增四区域检测与 SSIM，`visual-diff` 新增 `--max-region-mean`（默认 8）、`--min-ssim`（默认 0.9）、`--save-golden` 历史黄金基线（不覆盖已有） | `scripts/lib/cdp.mjs` / `scripts/lib/png.mjs` / `scripts/visual-diff.mjs` |
 | 五 天气组合验收不足 + low 档亮度 + 户外反射 | `composeWeatherTokens` 对 low 档清晨/黄昏同样叠加 `LOW_TIER_LIGHT_BOOST` 并保留时间基色；新增三时间×三天气×三画质全矩阵测试；`buildOutdoorEnvironmentScene` 复用实际 `SKY_FRAGMENT_SHADER`、`distantMountainGeometry` 环状 4 层远山与 `heightAt` 采样雪面 | `src/style.ts` / `src/view/renderer.ts` |
 | 六-1/六-2 性能与真机 GPU | 复核树木实例按变体×远近 LOD 分组（未增数量）；`bench` 新增 `--gpu`（不加 swiftshader 参数）与 `--width/--height`，报告记录 `requestedGpu/width/height`，支持 1920×1080 med、2560×1440 high、720×1280 low/med 采样 | `scripts/lib/cdp.mjs` / `scripts/bench.mjs` |
-| 六-3 测试统计不一致 | 新增 `scripts/test-stats.mjs`（`npm run docs:check`）统计 `test()` 声明数并校验 README 与本文档；当前源码声明与运行均为 134 项 | `scripts/test-stats.mjs` / `package.json` / `README.md` / `docs/graphics-improvement-plan.md` |
+| 六-3 测试统计不一致 | 新增 `scripts/test-stats.mjs`（`npm run docs:check`）统计 `test()` 声明数并校验 README 与本文档；当前源码声明与运行均为 135 项 | `scripts/test-stats.mjs` / `package.json` / `README.md` / `docs/graphics-improvement-plan.md` |
 
-验证记录（仅命令行/静态，未启动 GUI 或截图）：`npm run typecheck`、`npm test`（134/134 通过）、`npm run build`、`npm run docs:check`、`npm run visual:diff -- --self-test` 均退出码 0；真实 GPU 帧率与新的截图基线需在有浏览器的环境用 `bench --gpu` 与 `capture`/`visual:diff --capture` 重出，未在本次静态验证中伪造。
+验证记录（仅命令行/静态，未启动 GUI 或截图）：`npm run typecheck`、`npm test`（135/135 通过）、`npm run build`、`npm run docs:check`、`npm run visual:diff -- --self-test` 均退出码 0；真实 GPU 帧率与新的截图基线需在有浏览器的环境用 `bench --gpu` 与 `capture`/`visual:diff --capture` 重出，未在本次静态验证中伪造。
 
 第 2 轮复核补充（保留第 1 轮已通过项，仅修正薄弱点）：
 - 渲染与碰撞的树宽/倾斜夹取集中到 `geometry.ts` 的 `TREE_WIDTH_MIN/MAX`、`TREE_TILT_LIMIT`、`treeVisualWidth/treeVisualTilt`，`renderer.ts addTrees` 与 `treeGeometry` 共用同一函数，避免两处 clamp 漂移；测试覆盖超界/NaN 输入与包络一致。
@@ -484,3 +484,8 @@
 - 构建元数据新增 `assetHash = distAssetsHash()`（对 `dist` 除 `build-meta.json` 外实际产物做 SHA-256），`verifyBuildMeta()` 同时校验 Git 提交、`sourceHash`、`assetHash`，防止构建后产物被替换/缺失；源码哈希与资源哈希均在测试中验证确定性。
 - `snowSurfaceFbm` 倍频使用 `FBM_OCTAVE_LACUNARITY` 常量而非重复字面量 `2.03`，与 `snowFbmFinestWavelength` 保持同一参数来源。
 - 本轮未新增 `test()` 声明（仍为 134 项），通过既有测试追加局部超限/资源哈希断言；README/graphics-plan 统计同步并由 `npm run docs:check` 校验。
+
+第 4 轮复核补充（继续修正薄弱项，不重复前三轮）：
+- 修复 `bench` 真机/高分辨率采样会覆盖仓库默认 `baselines/<quality>/bench.json` 的问题：新增纯函数模块 `scripts/lib/perf.mjs`（`benchVariantName` / `benchOutputRelativePath`），默认 1280×800 软件档仍写基线路径，非默认分辨率或 `--gpu` 自动落 `baselines/<quality>/<variant>/bench.json`，并支持 `--out=<json>` 显式覆盖；`tests/bench-output.test.ts` 覆盖默认/720×1280/2560×1440/真机 GPU/组合变体/自定义输出路径。
+- `bench.mjs` 新增 `BENCH_TIMEOUT_MS` 可配置总超时（默认 180000 ms，供真机高分辨率采样按需放宽），报告增加 `outputPath` 便于追溯采样落盘位置。
+- 本轮新增 1 个 `test()` 声明（`tests/bench-output.test.ts`），测试统计更新为 135 项；README/graphics-plan 同步并保持 `npm run docs:check` 通过。

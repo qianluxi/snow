@@ -11,6 +11,7 @@ import {
   sleep,
   waitFor,
 } from "./lib/cdp.mjs";
+import { benchOutputRelativePath } from "./lib/perf.mjs";
 
 const argv = process.argv.slice(2);
 const log = (...parts) => console.log("[bench]", ...parts);
@@ -29,6 +30,7 @@ async function main() {
   const width = Number(parseOption(argv, "width") ?? 1280);
   const height = Number(parseOption(argv, "height") ?? 800);
   const useGpu = argv.includes("--gpu");
+  const outOption = parseOption(argv, "out");
   const skipBuild = argv.includes("--no-build");
   if (
     !Number.isFinite(seed) ||
@@ -127,6 +129,9 @@ async function main() {
     }
     notes.push("finishMs 为同步 render + gl.finish 的墙钟时间；rAF p95 受浏览器合成与 vsync 影响。");
 
+    const outputRel = benchOutputRelativePath(quality, { width, height, gpu: useGpu, out: outOption });
+    const outFile = path.isAbsolute(outputRel) ? outputRel : path.join(root, outputRel);
+    const outLabel = path.relative(root, outFile).split(path.sep).join("/");
     const output = {
       quality,
       seed,
@@ -146,10 +151,9 @@ async function main() {
       gpuTimerMs: bench.gpuTimerMs,
       render: telemetry.render,
       notes,
+      outputPath: outLabel,
     };
-    const outDir = path.join(root, "baselines", quality);
-    mkdirSync(outDir, { recursive: true });
-    const outFile = path.join(outDir, "bench.json");
+    mkdirSync(path.dirname(outFile), { recursive: true });
     writeFileSync(outFile, `${JSON.stringify(output, null, 2)}\n`);
 
     if (session.pageErrors.length > 0) {
@@ -162,16 +166,18 @@ async function main() {
         `| gpuTimerMs=${bench.gpuTimerMs === null ? "n/a" : bench.gpuTimerMs.toFixed(2)} ` +
         `| calls=${telemetry.render.calls} tris=${telemetry.render.triangles} points=${telemetry.render.points}`,
     );
-    log(`PASS -> baselines/${quality}/bench.json pageErrors=0`);
+    log(`PASS -> ${outLabel} pageErrors=0`);
   } finally {
     await session.close();
   }
 }
 
+const timeoutValue = Number(process.env.BENCH_TIMEOUT_MS ?? 180000);
+const timeoutMs = Number.isFinite(timeoutValue) && timeoutValue > 0 ? timeoutValue : 180000;
 const watchdog = setTimeout(() => {
-  console.error("[bench] FAIL: 总超时（180s）");
+  console.error(`[bench] FAIL: 总超时（${timeoutMs}ms）`);
   process.exit(1);
-}, 180000);
+}, timeoutMs);
 
 main()
   .then(() => {
