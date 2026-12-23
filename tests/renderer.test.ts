@@ -2011,9 +2011,8 @@ test("远景二维山体：高度场有纵深/峰谷、法线由真实坡度计�
   detailMat.onBeforeCompile(detailShader, {} as unknown as THREE.WebGLRenderer);
   assert.ok(detailShader.vertexShader.includes("vDistantWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;"));
   assert.ok(detailShader.fragmentShader.includes("distantDetailFbm(vDistantWorld.xz * 0.095)"));
-  assert.ok(detailShader.fragmentShader.includes("mix(0.82, 1.16, distantFine)"));
-  assert.ok(detailShader.fragmentShader.includes("distantDetailLight"), "远景片元应叠加细节坡度明暗，弱化折纸面片感");
-  assert.ok(detailShader.fragmentShader.includes("distantRock * 0.22"), "远景裸岩纹理应更清晰但保持克制");
+  assert.ok(detailShader.fragmentShader.includes("mix(0.91, 1.09, distantFine)"));
+  assert.ok(detailShader.fragmentShader.includes("distantRock * 0.16"), "远景裸岩纹理保持克制，避免拉高 z350/z140 基线 MAE");
 });
 
 test("雪面四层材质：低频雪包打破重复、雪道两侧积雪堆积且中心平整、只改着色不改物理高度（专家意见3 四）", () => {

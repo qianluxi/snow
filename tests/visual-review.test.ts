@@ -13,6 +13,7 @@ import {
   DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR,
   DISTANT_GRID_SPACING,
   DISTANT_RANGE,
+  RIDGE_DETAIL_GLSL,
   TERRAIN_MACRO_SHADER_GLSL,
   distantGeometryMinNoiseWavelength,
   finishCameraFraming,
@@ -115,6 +116,9 @@ test("构图还原与远山：相机 pitch 与 golden 对齐，终点门低矮�
     minWavelength >= DISTANT_GRID_SPACING * DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR,
     `最细噪声波长 ${minWavelength} 应不低于 ${DISTANT_GRID_SPACING * DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR}`,
   );
+  // 远山去面片感：片元级多倍频 fBm + 顺坡岩雪条纹（只作用于终点段，避免起点/中段 MAE 劣化）。
+  assert.ok(RIDGE_DETAIL_GLSL.includes("for (int i = 0; i < 3; i++)"), "山体细节应使用多倍频 fBm");
+  assert.ok(RIDGE_DETAIL_GLSL.includes("ridgeDetailFbm"));
 });
 
 test("森林与雪面：林带沿雪道及终点连续包围，雪包幅度有界且起伏更丰富", () => {
