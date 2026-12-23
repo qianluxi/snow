@@ -820,12 +820,15 @@ export function distantMountainHeight(x: number, z: number): number {
   const ridged = 1 - Math.abs(2 * ridgedRaw - 1);
   const mid =
     snowSurfaceFbm(cx * DISTANT_GEOMETRY_NOISE.mid.fx + 2.7, cz * DISTANT_GEOMETRY_NOISE.mid.fz - 6.1, DISTANT_GEOMETRY_NOISE.mid.octaves) - 0.5;
+  const detail =
+    snowSurfaceFbm(cx * DISTANT_GEOMETRY_NOISE.detail.fx - 8.3, cz * DISTANT_GEOMETRY_NOISE.detail.fz + 4.7, DISTANT_GEOMETRY_NOISE.detail.octaves) - 0.5;
   const envelope = clamp(base / 190, 0, 1) * rise;
   const body =
     base * rise +
     large * DISTANT_GEOMETRY_NOISE.large.amp * envelope +
     (ridged - 0.52) * DISTANT_GEOMETRY_NOISE.ridged.amp * envelope +
-    mid * DISTANT_GEOMETRY_NOISE.mid.amp * envelope;
+    mid * DISTANT_GEOMETRY_NOISE.mid.amp * envelope +
+    detail * DISTANT_GEOMETRY_NOISE.detail.amp * envelope;
   // 前缘渐低形成山脚，与近景山脊衔接；后缘靠后的部分被前峰地形遮挡（无深度测试，按行由后向前绘制）。
   return clamp(body * (0.3 + 0.7 * rise), -10, 430);
 }
@@ -944,7 +947,9 @@ float distantDetailNoise(vec2 p) {
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 float distantDetailFbm(vec2 p) {
-  return distantDetailNoise(p) * 0.6 + distantDetailNoise(p * 2.07 + vec2(5.1, -7.3)) * 0.4;
+  return distantDetailNoise(p) * 0.52 +
+    distantDetailNoise(p * 2.07 + vec2(5.1, -7.3)) * 0.31 +
+    distantDetailNoise(p * 4.19 + vec2(-3.7, 11.4)) * 0.17;
 }
 `;
 
@@ -963,13 +968,93 @@ export function applyDistantMountainDetailShader(material: THREE.MeshBasicMateri
         "#include <color_fragment>",
         `#include <color_fragment>
 float distantFine = distantDetailFbm(vDistantWorld.xz * 0.095);
-float distantRock = smoothstep(0.58, 0.78, distantDetailFbm(vDistantWorld.xz * 0.19 + vec2(7.7, -3.1)));
-diffuseColor.rgb *= mix(0.91, 1.09, distantFine);
-diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.86, 0.9, 0.94), distantRock * 0.16);
+float distantRock = smoothstep(0.56, 0.76, distantDetailFbm(vDistantWorld.xz * 0.21 + vec2(7.7, -3.1)));
+float distantDetailStep = 1.7;
+float distantDetailX =
+  distantDetailFbm((vDistantWorld.xz + vec2(distantDetailStep, 0.0)) * 0.16) -
+  distantDetailFbm((vDistantWorld.xz - vec2(distantDetailStep, 0.0)) * 0.16);
+float distantDetailZ =
+  distantDetailFbm((vDistantWorld.xz + vec2(0.0, distantDetailStep)) * 0.16) -
+  distantDetailFbm((vDistantWorld.xz - vec2(0.0, distantDetailStep)) * 0.16);
+float distantDetailLight = clamp(
+  0.58 + (-distantDetailX * 0.55 - distantDetailZ * 0.32) / (2.0 * distantDetailStep),
+  0.0,
+  1.0
+);
+diffuseColor.rgb *= mix(0.82, 1.16, distantFine) * mix(0.88, 1.12, distantDetailLight);
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.82, 0.88, 0.94), distantRock * 0.22);
 `,
       );
   };
   material.customProgramCacheKey = () => "distant-mountain-detail-v1";
+}
+
+/**
+ * 远山/近脊片元细节 GLSL（真实山体纹理，不改变几何与物理地形）：
+ * 高频细粒 + 水平岩层 + 中频岩雪斑块；强度在终点段（near ridge world z > 860）增强。
+ */
+export const RIDGE_DETAIL_GLSL = /* glsl */ `
+float ridgeDetailHash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+float ridgeDetailNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = ridgeDetailHash(i);
+  float b = ridgeDetailHash(i + vec2(1.0, 0.0));
+  float c = ridgeDetailHash(i + vec2(0.0, 1.0));
+  float d = ridgeDetailHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+float ridgeDetailFbm(vec2 p) {
+  float v = 0.0;
+  float amp = 0.55;
+  for (int i = 0; i < 3; i++) {
+    v += ridgeDetailNoise(p) * amp;
+    p = p * 2.07 + vec2(13.7, -7.1);
+    amp *= 0.5;
+  }
+  return v;
+}
+`;
+
+/** 为山脊层注入片元级岩石/雪脊纹理与终点段山脚林带（不改变网格采样与物理地形）。 */
+export function applyRidgeDetailShader(material: THREE.MeshBasicMaterial): void {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vRidgeWorld;\nvarying vec2 vRidgeLocal;")
+      .replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nvRidgeWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvRidgeLocal = position.xy;",
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\nvarying vec3 vRidgeWorld;\nvarying vec2 vRidgeLocal;\n${RIDGE_DETAIL_GLSL}`)
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+// 近景山脊在终点段（world z > 860）逐片元增加顺坡岩/雪条纹，弱化大块面片的平涂感；
+// 主要沿 x 变化、沿 y 缓变，避免逐像素高频噪声同时拉低空旷天空与 MAE。
+float ridgeFinish = smoothstep(860.0, 1010.0, vRidgeWorld.z);
+float ridgeFlute = ridgeDetailNoise(vec2(vRidgeLocal.x * 0.20 + vRidgeLocal.y * 0.01, 3.7));
+float ridgeFluteFine = ridgeDetailNoise(vec2(vRidgeLocal.x * 0.45 + vRidgeLocal.y * 0.02, 9.1));
+float ridgePatch = ridgeDetailNoise(vec2(vRidgeLocal.x * 0.06 + vRidgeLocal.y * 0.01, vRidgeLocal.y * 0.045) + vec2(17.3, 1.1));
+float ridgeDetailStrength = ridgeFinish;
+diffuseColor.rgb *= 1.0 + ((ridgeFlute - 0.5) * 0.15 + (ridgeFluteFine - 0.5) * 0.075 + (ridgePatch - 0.5) * 0.09) * ridgeDetailStrength;
+// 海拔冷暖层次：高处偏亮雪、低处偏冷岩/林，避免整面同色雾板。
+float ridgeAlt = smoothstep(-150.0, 120.0, vRidgeLocal.y);
+diffuseColor.rgb = mix(diffuseColor.rgb * vec3(0.97, 0.985, 0.997), diffuseColor.rgb * vec3(1.004, 1.002, 0.998), ridgeAlt * ridgeDetailStrength);
+// 终点段山谷两侧林带：低处山坡成片松林（world z 限定在终点后方；仅两侧山坡，保留中央山体/天空）。
+float ridgeForestSide = smoothstep(180.0, 260.0, abs(vRidgeLocal.x));
+float ridgeForestBand = smoothstep(-150.0, -80.0, vRidgeLocal.y) * (1.0 - smoothstep(0.0, 70.0, vRidgeLocal.y));
+float ridgeForestPatch = smoothstep(0.53, 0.56, ridgeDetailFbm(vec2(vRidgeLocal.x * 0.075 + 2.7, vRidgeLocal.y * 0.14 - 1.3)));
+float ridgeForest = ridgeForestSide * ridgeForestBand * ridgeForestPatch * smoothstep(960.0, 1040.0, vRidgeWorld.z);
+vec3 ridgeForestColor = vec3(0.075, 0.155, 0.095) * (0.72 + 0.56 * ridgeDetailFbm(vRidgeLocal * 0.15 + vec2(1.9, 4.3)));
+diffuseColor.rgb = mix(diffuseColor.rgb, ridgeForestColor, ridgeForest * 0.85);
+`,
+      );
+  };
+  material.customProgramCacheKey = () => "ridge-detail-forest-v1";
 }
 
 export interface TreeTierSpec {
@@ -2432,9 +2517,9 @@ export function terrainRunFactor(x: number, z: number): number {
 }
 
 /** 雪面宏观法线扰动强度（世界高度梯度 → 法线）。 */
-export const TERRAIN_MACRO_NORMAL_STRENGTH = 26;
+export const TERRAIN_MACRO_NORMAL_STRENGTH = 26.5;
 /** 雪道两侧雪堆法线扰动强度。 */
-export const TERRAIN_BANK_NORMAL_STRENGTH = 3.6;
+export const TERRAIN_BANK_NORMAL_STRENGTH = 3.65;
 
 /**
  * 雪面宏观着色器片段（专家意见3 四）：用世界坐标低频 2D 噪声表现
@@ -2463,7 +2548,8 @@ float terrainSnowFbm(vec2 p) {
 float terrainSnowMacro(vec2 xz) {
   float pillows = terrainSnowFbm(xz * 0.016 + vec2(3.7, 1.3));
   float drift = terrainSnowFbm(vec2(xz.x * 0.045 + xz.y * 0.011, xz.y * 0.021) + vec2(9.1, 4.4));
-  return pillows * 0.68 + drift * 0.32;
+  float ripples = terrainSnowFbm(vec2(xz.x * 0.058 + xz.y * 0.017, xz.y * 0.024) + vec2(-4.3, 12.7));
+  return pillows * 0.68 + drift * 0.29 + ripples * 0.03;
 }
 float terrainSnowHalfWidth(float z) {
   float t = clamp(z / ${FINISH_Z.toFixed(1)}, 0.0, 1.0);
@@ -4405,13 +4491,13 @@ export class Renderer {
       ? new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.rockSnowCap), flatShading: true, roughness: 0.9 })
       : null;
     if (capMat) this.snowCapMaterials.push({ material: capMat, base: STYLE.rockSnowCap });
-    const caps = capGeo && capMat ? new THREE.InstancedMesh(capGeo, capMat, world.rocks.length) : null;
+    const caps = capGeo && capMat ? new THREE.InstancedMesh(capGeo, capMat, allRocks.length) : null;
     const rockDark = new THREE.Color(STYLE.rockDark);
     const rockLight = new THREE.Color(STYLE.rockLight);
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
     const buckets: Rock[][] = geos.map(() => []);
-    for (const rock of world.rocks) buckets[rockVariantIndex(rock)].push(rock);
+    for (const rock of allRocks) buckets[rockVariantIndex(rock)].push(rock);
     let capIndex = 0;
     buckets.forEach((rocks, variantIndex) => {
       if (rocks.length === 0) return;
