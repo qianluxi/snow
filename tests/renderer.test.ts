@@ -1983,8 +1983,10 @@ test("远景二维山体：高度场有纵深/峰谷、法线由真实坡度计�
   const zMax = geometry.positions[(geometry.columns * geometry.rows - 1) * 3 + 2];
   assert.ok(Math.abs(zMin - DISTANT_RANGE.minZ) < 1e-6 && Math.abs(zMax - DISTANT_RANGE.maxZ) < 1e-6);
 
-  // 专家意见4 三-问题1：几何噪声最细波长 ≥ 4×网格间距；更细岩石/雪脊交给片元 Shader。
-  assert.equal(DISTANT_GRID_SPACING, 15);
+  // 专家意见4 三-问题1 / 本轮：远山网格细分相比基线 151×33 翻倍（301×65，间距 7.5 m），
+  // 几何噪声最细波长仍 ≥ 4×网格间距；更细岩石/雪脊交给片元 Shader。
+  assert.ok(Math.abs(DISTANT_GRID_SPACING - 7.5) < 1e-9, `远山网格间距应为 7.5 m，实际 ${DISTANT_GRID_SPACING}`);
+  assert.ok(DISTANT_RANGE.columns >= 301 && DISTANT_RANGE.rows >= 65, "远山网格细分应至少翻倍，减轻折纸面片感");
   const minWavelength = distantGeometryMinNoiseWavelength();
   assert.ok(
     minWavelength >= DISTANT_GRID_SPACING * DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR,
@@ -2009,7 +2011,9 @@ test("远景二维山体：高度场有纵深/峰谷、法线由真实坡度计�
   detailMat.onBeforeCompile(detailShader, {} as unknown as THREE.WebGLRenderer);
   assert.ok(detailShader.vertexShader.includes("vDistantWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;"));
   assert.ok(detailShader.fragmentShader.includes("distantDetailFbm(vDistantWorld.xz * 0.095)"));
-  assert.ok(detailShader.fragmentShader.includes("diffuseColor.rgb *= mix(0.91, 1.09, distantFine)"));
+  assert.ok(detailShader.fragmentShader.includes("mix(0.82, 1.16, distantFine)"));
+  assert.ok(detailShader.fragmentShader.includes("distantDetailLight"), "远景片元应叠加细节坡度明暗，弱化折纸面片感");
+  assert.ok(detailShader.fragmentShader.includes("distantRock * 0.22"), "远景裸岩纹理应更清晰但保持克制");
 });
 
 test("雪面四层材质：低频雪包打破重复、雪道两侧积雪堆积且中心平整、只改着色不改物理高度（专家意见3 四）", () => {
@@ -2064,10 +2068,11 @@ test("雪面四层材质：低频雪包打破重复、雪道两侧积雪堆积�
   assert.ok(shader.fragmentShader.includes("varying vec3 vSnowWorld;"));
   assert.ok(shader.fragmentShader.includes("terrainMacroValue = terrainSnowMacro(vSnowWorld.xz)"));
   assert.ok(shader.fragmentShader.includes("roughnessFactor + (terrainMacroValue - 0.5)"));
-  assert.ok(shader.fragmentShader.includes("mix(0.92, 1.08, terrainMacroValue)"), "宏观雪包明暗变化应增强到 ±8%");
-  assert.ok(shader.fragmentShader.includes("mix(1.0, 1.12, terrainBankValue)"), "两侧雪堆亮度变化应增强到 12%");
+  assert.ok(shader.fragmentShader.includes("float ripples = terrainSnowFbm"), "应叠加细微风吹雪纹");
+  assert.ok(shader.fragmentShader.includes("mix(0.92, 1.08, terrainMacroValue)"), "宏观雪包明暗保持基线 ±8% 并叠加细微雪纹");
+  assert.ok(shader.fragmentShader.includes("mix(1.0, 1.12, terrainBankValue)"), "两侧雪堆亮度保持基线 +12%");
   assert.ok(shader.fragmentShader.includes("terrainIceValue"), "应增加局部冰雪区域差异");
-  assert.ok(TERRAIN_MACRO_NORMAL_STRENGTH >= 24 && TERRAIN_BANK_NORMAL_STRENGTH >= 3.2);
+  assert.ok(TERRAIN_MACRO_NORMAL_STRENGTH >= 26 && TERRAIN_BANK_NORMAL_STRENGTH >= 3.6);
   assert.ok(shader.fragmentShader.includes("terrainSnowGradient"));
   assert.ok(shader.fragmentShader.includes("viewMatrix * vec4(terrainSnowGradient"));
   // 物理高度场不受材质细节影响。

@@ -142,6 +142,8 @@ test("画面验收：山体有纵深、森林丰富、人物/雪板/跳台成形
     assert.ok(ridgeParallaxFactor(layer).z > ridgeParallaxFactor(layer - 1).z, "越远层视差越弱");
     assert.ok(ridgeAerialPerspective(layer).haze > ridgeAerialPerspective(layer - 1).haze, "越远层雾化越强");
   }
+  // 远山去面片感：远山 301×65 网格细分翻倍 + 片元级岩石/雪脊细节（不再靠把近景脊线分段翻倍拉高 MAE）。
+  assert.ok(RIDGE_SPECS[0].segments >= 96 && RIDGE_SPECS[1].segments >= 72 && RIDGE_SPECS[2].segments >= 48);
   const geometries = RIDGE_SPECS.map((spec) => ridgeLayerGeometry(spec));
   assert.ok(geometries[0].columns > geometries[1].columns && geometries[1].columns > geometries[2].columns);
   assert.ok(geometries[0].rows > geometries[2].rows, "近景山体应比远景更精细");
