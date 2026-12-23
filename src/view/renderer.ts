@@ -2620,10 +2620,10 @@ float terrainMacroValue = terrainSnowMacro(vSnowWorld.xz);
 float terrainBankValue = terrainSnowBank(vSnowWorld.x, vSnowWorld.z);
 float terrainRunValue = terrainSnowRun(vSnowWorld.x, vSnowWorld.z);
 float terrainIceValue = smoothstep(0.72, 0.9, terrainSnowFbm(vSnowWorld.xz * 0.032 + vec2(21.4, -8.2)));
-// 大尺度雪包与两侧雪堆的明暗/冷暖变化（±8% / +12%）打破重复纹理；局部冰雪区域偏冷蓝，不把整个场景刷成单色。
+// 大尺度雪包与两侧雪堆的明暗/冷暖变化（±8% / +12%）与细微风吹雪纹；局部冰雪区域偏冷蓝，不把整个场景刷成单色。
 diffuseColor.rgb *= mix(0.92, 1.08, terrainMacroValue);
 diffuseColor.rgb *= mix(1.0, 1.12, terrainBankValue);
-diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.94, 0.98, 1.04), terrainIceValue * 0.38);
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.94, 0.98, 1.04), terrainIceValue * 0.39);
 `;
 
 const TERRAIN_MACRO_ROUGHNESS_GLSL = /* glsl */ `
@@ -4203,10 +4203,10 @@ export class Renderer {
         const factors = terrainColorFactors(x, z, n.ny);
         color.copy(snowShade).lerp(snowLight, factors.mix);
         // 大尺度雪包明暗（打破贴图重复）+ 雪道两侧积雪堆积（克制提亮，不做贴地白条）。
-        const macro = (terrainMacroNoise(x, z) - 0.5) * 0.12;
+        const macro = (terrainMacroNoise(x, z) - 0.5) * 0.125;
         if (macro >= 0) color.lerp(snowLight, macro);
         else color.lerp(snowShade, -macro);
-        color.lerp(snowBank, terrainBankFactor(x, z) * 0.1);
+        color.lerp(snowBank, terrainBankFactor(x, z) * 0.102);
         color.lerp(snowLight, factors.groomed * 0.05 + factors.sastrugi * 0.06);
         color.lerp(rockTint, factors.steep * 0.55);
         colors[p] = color.r;
@@ -4306,10 +4306,10 @@ export class Renderer {
           // 裙边列间距 15 m 大于压雪带波长，按 1-t 衰减高频顶点色项（内缘 t=0 与地形边缘一致）。
           const factors = terrainColorFactors(x, z, n.ny, 1 - t);
           color.copy(snowShade).lerp(snowLight, factors.mix);
-          const macro = (terrainMacroNoise(x, z) - 0.5) * 0.12;
+          const macro = (terrainMacroNoise(x, z) - 0.5) * 0.125;
           if (macro >= 0) color.lerp(snowLight, macro);
           else color.lerp(snowShade, -macro);
-          color.lerp(snowBank, terrainBankFactor(x, z) * 0.1);
+          color.lerp(snowBank, terrainBankFactor(x, z) * 0.102);
           color.lerp(snowLight, factors.groomed * 0.05 + factors.sastrugi * 0.06);
           color.lerp(rockTint, factors.steep * 0.55);
           color.lerp(fogColor, t);
