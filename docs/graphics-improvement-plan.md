@@ -494,3 +494,8 @@
 - 户外环境场景的四向远山原先分别构建 4 份 `distantMountainGeometry` 变换几何；现只构建 1 份带真实坡度/海拔/太阳方向着色的远景几何与 1 份材质，四个网格共享几何并按 `rotation.y` 旋转实例，减少重复顶点/颜色计算与内存。`disposeEnvironmentScene` 改为用 `Set` 按引用去重释放共享几何/材质，避免重复 dispose。
 - 环境天空的 `uCloudColor`/`uCloudShade`/`uSunStrength` 改为与主渲染 `applySkyUniforms` 同一公式（雾色混合雪白与太阳暖色/天顶色、随太阳高度与云量变化），不再使用固定雪白云色与固定 0.8 强度；测试校验公式一致与云色非固定值。
 - 现有测试内追加共享几何/四向旋转/去重释放与天空 uniform 断言，未新增 `test()` 声明（仍为 135 项）。
+
+第 6 轮复核补充（继续修正薄弱项，不重复前五轮）：
+- 修复 `evaluateImageComparison` 选项归一化把 `Infinity` 误判为非有限值并回退到默认阈值的问题：改为仅拒绝 `NaN`/非数字，保留无限阈值语义（黄金基线对照 `--compare-golden` 传 `Infinity` 时真正不设门禁），测试追加 Infinity 阈值断言（尚在既有测试内，仍 135 项）。
+- `visual-diff` 新增 `--strict-build`：在 `--actual-dir` 模式跳过重捕获时仍强制校验 `dist/build-meta.json` 的 Git 提交、`sourceHash`、`assetHash`，避免拿旧构建产物做回归验收；文档同步说明。
+- 端到端静态复核：使用 `node scripts/visual-diff.mjs --quality=med --actual-dir=baselines/med --strict-build` 对仓库既有 med 基线自比较（无浏览器/无截图生成），验证 `--actual-dir` + 严格构建校验 + 区域/SSIM 全链路 PASS。

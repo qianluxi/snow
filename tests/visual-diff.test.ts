@@ -107,6 +107,16 @@ test("视觉差异：区域指标与 SSIM 可识别局部结构变化（专家�
   assert.equal(regionLoose.pass, true, "放宽区域阈值后同一差异应可通过");
   const ssimStrict = png.evaluateImageComparison(tiny, localPatch, { minSsim: 0.999 });
   assert.equal(ssimStrict.ssimPass, false, "结构相似性阈值应能单独拦截");
+  // Infinity 阈值用于黄金基线等“只取指标不设门禁”的场景，不应被回退成默认 6/8 阈值。
+  const unlimited = png.evaluateImageComparison(tiny, localPatch, {
+    maxMean: Number.POSITIVE_INFINITY,
+    maxChanged: 1,
+    maxRegionMean: Number.POSITIVE_INFINITY,
+    minSsim: 0,
+    pixelThreshold: 24,
+  });
+  assert.equal(unlimited.pass, true, "Infinity 阈值应保持不限制，而不是回退默认阈值");
+  assert.equal(unlimited.failedRegions.length, 0);
 });
 
 test("构建元数据校验：源码哈希确定且可检测过期构建（专家意见4 四）", async () => {

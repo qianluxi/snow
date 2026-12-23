@@ -115,6 +115,14 @@ function main() {
     actualDir = tmpDir;
   }
   actualDir = path.resolve(actualDir);
+  if (argv.includes("--strict-build")) {
+    const buildCheck = verifyBuildMeta();
+    if (!buildCheck.ok) throw new Error(`visual-diff: ${buildCheck.reason}`);
+    log(
+      `严格构建校验 PASS：sourceHash=${buildCheck.meta.sourceHash.slice(0, 12)} ` +
+        `assetHash=${String(buildCheck.meta.assetHash ?? "").slice(0, 12)} commit=${buildCheck.meta.gitCommit ?? "unknown"}`,
+    );
+  }
 
   try {
     if (!existsSync(baselineDir)) throw new Error(`visual-diff: 基线目录不存在 ${baselineDir}`);

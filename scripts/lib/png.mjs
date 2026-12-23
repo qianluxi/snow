@@ -213,11 +213,12 @@ export function comparePngRegions(a, b, pixelThreshold = 24) {
  * 即使局部区域变化未拉高全图平均差，区域均值或区域 SSIM 超限也会判失败。
  */
 export function evaluateImageComparison(a, b, options = {}) {
-  const maxMean = Number.isFinite(options.maxMean) ? options.maxMean : 6;
-  const maxChanged = Number.isFinite(options.maxChanged) ? options.maxChanged : 0.2;
-  const pixelThreshold = Number.isFinite(options.pixelThreshold) ? options.pixelThreshold : 24;
-  const maxRegionMean = Number.isFinite(options.maxRegionMean) ? options.maxRegionMean : 8;
-  const minSsim = Number.isFinite(options.minSsim) ? options.minSsim : 0.9;
+  const pick = (value, fallback) => (typeof value === "number" && !Number.isNaN(value) ? value : fallback);
+  const maxMean = pick(options.maxMean, 6);
+  const maxChanged = pick(options.maxChanged, 0.2);
+  const pixelThreshold = pick(options.pixelThreshold, 24);
+  const maxRegionMean = pick(options.maxRegionMean, 8);
+  const minSsim = pick(options.minSsim, 0.9);
   const diff = comparePngImages(a, b, pixelThreshold);
   const regions = comparePngRegions(a, b, pixelThreshold);
   const failedRegions = Object.entries(regions)
