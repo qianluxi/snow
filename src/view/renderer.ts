@@ -91,7 +91,7 @@ export interface FinishCameraFraming {
  * 与 golden 基线对齐：不对起点机位额外下压/前移视线（避免以构图规避空旷指标）。
  */
 export function startCameraFraming(z: number): FinishCameraFraming {
-  if (!Number.isFinite(z)) return { lookDrop: 0, lookForward: 0, cameraDrop: 0 };
+  void z;
   return { lookDrop: 0, lookForward: 0, cameraDrop: 0 };
 }
 
@@ -100,8 +100,7 @@ export function startCameraFraming(z: number): FinishCameraFraming {
  * 与 golden 基线对齐：不再对 z760/z830 下压机位或前移视线；环境空旷由真实美术（远山/森林）解决。
  */
 export function finishCameraFraming(z: number): FinishCameraFraming {
-  const zz = Number.isFinite(z) ? z : 0;
-  void zz;
+  void z;
   return { lookDrop: 0, lookForward: 0, cameraDrop: 0 };
 }
 
@@ -1023,7 +1022,7 @@ diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.86, 0.9, 0.94
 
 /**
  * 远山/近脊片元细节 GLSL（真实山体纹理，不改变几何与物理地形）：
- * 高频细粒 + 水平岩层 + 中频岩雪斑块；强度在终点段（near ridge world z > 860）增强。
+ * 多倍频 fBm（3 octaves）+ 顺坡岩/雪条纹；强度由 uRidgeFinish（相机进入终点段）驱动。
  */
 export const RIDGE_DETAIL_GLSL = /* glsl */ `
 float ridgeDetailHash(vec2 p) {
@@ -1060,13 +1059,10 @@ export function applyRidgeDetailShader(material: THREE.MeshBasicMaterial): void 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uRidgeFinish = ridgeFinishUniform;
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nvarying vec3 vRidgeWorld;\nvarying vec2 vRidgeLocal;")
-      .replace(
-        "#include <begin_vertex>",
-        "#include <begin_vertex>\nvRidgeWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvRidgeLocal = position.xy;",
-      );
+      .replace("#include <common>", "#include <common>\nvarying vec2 vRidgeLocal;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvRidgeLocal = position.xy;");
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", `#include <common>\nvarying vec3 vRidgeWorld;\nvarying vec2 vRidgeLocal;\nuniform float uRidgeFinish;\n${RIDGE_DETAIL_GLSL}`)
+      .replace("#include <common>", `#include <common>\nvarying vec2 vRidgeLocal;\nuniform float uRidgeFinish;\n${RIDGE_DETAIL_GLSL}`)
       .replace(
         "#include <color_fragment>",
         `#include <color_fragment>
