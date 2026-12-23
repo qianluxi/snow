@@ -499,3 +499,8 @@
 - 修复 `evaluateImageComparison` 选项归一化把 `Infinity` 误判为非有限值并回退到默认阈值的问题：改为仅拒绝 `NaN`/非数字，保留无限阈值语义（黄金基线对照 `--compare-golden` 传 `Infinity` 时真正不设门禁），测试追加 Infinity 阈值断言（尚在既有测试内，仍 135 项）。
 - `visual-diff` 新增 `--strict-build`：在 `--actual-dir` 模式跳过重捕获时仍强制校验 `dist/build-meta.json` 的 Git 提交、`sourceHash`、`assetHash`，避免拿旧构建产物做回归验收；文档同步说明。
 - 端到端静态复核：使用 `node scripts/visual-diff.mjs --quality=med --actual-dir=baselines/med --strict-build` 对仓库既有 med 基线自比较（无浏览器/无截图生成），验证 `--actual-dir` + 严格构建校验 + 区域/SSIM 全链路 PASS。
+
+第 7 轮复核补充（最终复核，保留前六轮通过内容）：
+- 区域验收补齐“变化像素比例”门槛：`evaluateImageComparison` 新增 `maxRegionChanged`（默认 0.35，对应 CLI `--max-region-changed`），失败区域判定同时检查 `meanAbsDiff`、`changedRatio`、`ssim`；测试新增“区域均值/SSIM 宽松但区域 changedRatio 超限仍拦截”的断言（仍在既有测试内，声明数保持 135）。
+- 逐条核对专家意见 4 全部条目在累计 diff 中均有对应源代码改动；遗留的 `docs/专家意见.md`、`docs/专家意见4.md`、`.workbuddy/`、`ref/` 保持未修改。
+- 最终复核命令：`npm run typecheck`、`npm test`、`npm run docs:check`、`npm run build`、`verifyBuildMeta()`、`npm run visual:diff -- --self-test`、`node scripts/visual-diff.mjs --quality=med --actual-dir=baselines/med --strict-build` 均 PASS。

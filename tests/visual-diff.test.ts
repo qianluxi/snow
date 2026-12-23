@@ -26,6 +26,7 @@ test("视觉差异：区域指标与 SSIM 可识别局部结构变化（专家�
         maxChanged?: number;
         pixelThreshold?: number;
         maxRegionMean?: number;
+        maxRegionChanged?: number;
         minSsim?: number;
       },
     ) => {
@@ -117,6 +118,27 @@ test("视觉差异：区域指标与 SSIM 可识别局部结构变化（专家�
   });
   assert.equal(unlimited.pass, true, "Infinity 阈值应保持不限制，而不是回退默认阈值");
   assert.equal(unlimited.failedRegions.length, 0);
+  // 区域变化像素比例超限也应独立拦截（即使区域均值/SSIM/全图指标都在宽松阈值内）。
+  const skyAllChanged = make((_x, y) => (y < 3 ? [150, 170, 190] : [120, 140, 160]));
+  const regionChangedFail = png.evaluateImageComparison(base, skyAllChanged, {
+    maxMean: 100,
+    maxChanged: 1,
+    pixelThreshold: 24,
+    maxRegionMean: 100,
+    maxRegionChanged: 0.35,
+    minSsim: 0,
+  });
+  assert.equal(regionChangedFail.pass, false);
+  assert.ok(regionChangedFail.failedRegions.includes("skyMountains"));
+  const regionChangedPass = png.evaluateImageComparison(base, skyAllChanged, {
+    maxMean: 100,
+    maxChanged: 1,
+    pixelThreshold: 24,
+    maxRegionMean: 100,
+    maxRegionChanged: 1,
+    minSsim: 0,
+  });
+  assert.equal(regionChangedPass.pass, true);
 });
 
 test("构建元数据校验：源码哈希确定且可检测过期构建（专家意见4 四）", async () => {

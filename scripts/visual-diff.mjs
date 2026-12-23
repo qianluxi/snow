@@ -92,6 +92,7 @@ function main() {
   const maxChanged = readNumberOption("max-changed", 0.2);
   const pixelThreshold = readNumberOption("pixel-threshold", 24);
   const maxRegionMean = readNumberOption("max-region-mean", 8);
+  const maxRegionChanged = readNumberOption("max-region-changed", 0.35);
   const minSsim = readNumberOption("min-ssim", 0.9);
   const baselineDir = path.resolve(
     parseOption(argv, "baseline-dir") ?? path.join(root, "baselines", quality, variant),
@@ -156,6 +157,7 @@ function main() {
         maxChanged,
         pixelThreshold,
         maxRegionMean,
+        maxRegionChanged,
         minSsim,
       });
       const pass = evaluation.pass;
@@ -204,6 +206,7 @@ function main() {
           maxChanged: 1,
           pixelThreshold,
           maxRegionMean: Number.POSITIVE_INFINITY,
+          maxRegionChanged: 1,
           minSsim: 0,
         });
         goldenFiles.push({
@@ -238,6 +241,7 @@ function main() {
         maxChangedRatio: maxChanged,
         pixelThreshold,
         maxRegionMeanAbsDiff: maxRegionMean,
+        maxRegionChangedRatio: maxRegionChanged,
         minSsim,
       },
       buildMeta: readBuildMeta(),
@@ -254,12 +258,12 @@ function main() {
     if (failed > 0) {
       throw new Error(
         `visual-diff: ${failed}/${files.length} 张超出阈值（mean≤${maxMean}/255，changed≤${(maxChanged * 100).toFixed(0)}%，` +
-          `区域 mean≤${maxRegionMean}/255，SSIM≥${minSsim}，单像素阈值 ${pixelThreshold}）`,
+          `区域 mean≤${maxRegionMean}/255，区域 changed≤${(maxRegionChanged * 100).toFixed(0)}%，SSIM≥${minSsim}，单像素阈值 ${pixelThreshold}）`,
       );
     }
     log(
       `PASS ${files.length} 张截图均在阈值内（mean≤${maxMean}/255，changed≤${(maxChanged * 100).toFixed(0)}%，` +
-        `区域 mean≤${maxRegionMean}/255，SSIM≥${minSsim}，单像素阈值 ${pixelThreshold}）`,
+        `区域 mean≤${maxRegionMean}/255，区域 changed≤${(maxRegionChanged * 100).toFixed(0)}%，SSIM≥${minSsim}，单像素阈值 ${pixelThreshold}）`,
     );
   } finally {
     if (tmpDir) {

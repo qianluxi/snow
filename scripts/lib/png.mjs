@@ -218,11 +218,18 @@ export function evaluateImageComparison(a, b, options = {}) {
   const maxChanged = pick(options.maxChanged, 0.2);
   const pixelThreshold = pick(options.pixelThreshold, 24);
   const maxRegionMean = pick(options.maxRegionMean, 8);
+  const maxRegionChanged = pick(options.maxRegionChanged, 0.35);
   const minSsim = pick(options.minSsim, 0.9);
   const diff = comparePngImages(a, b, pixelThreshold);
   const regions = comparePngRegions(a, b, pixelThreshold);
   const failedRegions = Object.entries(regions)
-    .filter(([, metrics]) => metrics.pixels > 0 && (metrics.meanAbsDiff > maxRegionMean || metrics.ssim < minSsim))
+    .filter(
+      ([, metrics]) =>
+        metrics.pixels > 0 &&
+        (metrics.meanAbsDiff > maxRegionMean ||
+          metrics.changedRatio > maxRegionChanged ||
+          metrics.ssim < minSsim),
+    )
     .map(([name]) => name);
   const ssimPass = diff.ssim >= minSsim;
   const pass = diff.meanAbsDiff <= maxMean && diff.changedRatio <= maxChanged && ssimPass && failedRegions.length === 0;
