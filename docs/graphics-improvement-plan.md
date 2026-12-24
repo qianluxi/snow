@@ -534,6 +534,9 @@
 - `00d7ee2` art: replace flat translucent ramp nets with procedural diamond mesh texture (review round 8)
 - `a1aebfd` art: add terrain-conforming checkered finish line and mipmapped banner texture (review round 9)
 - `75588fb` fix(art): tint unlit trail stamps with weather snow palette (review round 10)
+- `24143a4` perf(art): instance course poles and flags into two draw calls (review round 11)
+- `c1ed219` perf(art): instance ramp entry poles and flags into two draw calls (review round 12)
+- `bc34787` art: share terrain macro snow shader on kicker ramps (review round 13)
 
 ### 11.3 三轮审查记录
 
@@ -548,6 +551,9 @@
 - **轮 8（安全网材质参考精修）**：轮 5 的安全网为整块半透明色板，与参考“安全网”网格质感不符；新增 `rampNetThreadAt()` 菱形网线纯函数与 `createSafetyNetTexture()`（64² 透明底橙红网线贴图，周期连续、覆盖率约 0.44），材质改为贴图 + `alphaTest 0.35` + 各向同性/三线性过滤，无 DOM 时回退半透明色板；补网线周期/覆盖率/接入断言（`00d7ee2`）。
 - **轮 9（终点设施参考补全）**：终点门只有立面横幅，低角度终点机位雪面缺少落地终点标记且横幅贴图未开 mipmap；新增 `finishLineStripData()` 按 `heightAt` 分列贴地并统一抬高 0.045 m 的 16×1 棋盘格终点线（仅渲染，不参与碰撞），横幅贴图改为三线性 mipmap + 4× 各向异性，补贴地/UV/索引/非法输入断言（`a1aebfd`）。
 - **轮 10（天气一致性回归）**：复核无光照材质发现滑痕实例 `MeshBasicMaterial` 使用固定 `snowTrack`/`terrainSnowLight`，不受雪面 `tokens.snowTint` 染色，黄昏/暴雪雪痕会与雪面脱节；新增 `trailWeatherPalette(snowTint)` 并在 `applyWeather` 同步 `trailTrackColor`/`trailSnowColor`，白天保持原色、黄昏暖化、非法 tint 回落白天色，补纯函数与天气接入断言（`75588fb`）。
+- **轮 11（旗门绘制性能/结构复核）**：`addTrailMarkers` 原每根旗杆/旗面各建独立 Mesh（整条雪道 84 次 draw call），与参考竞速旗门每 40 m 一对的布局不符性能预算；抽出 `trailMarkerSpecs()`（42 个贴地左右对称标记、红蓝 80 m 分段交替），渲染改为旗杆/旗面两套 `InstancedMesh`（2 次 draw call），旗杆用 `instanceColor` 保留红蓝交替；补规格对称/贴地/交替与实例化断言（`24143a4`）。
+- **轮 12（跳台入口绘制性能）**：`addRamps` 入口旗杆/旗面原每跳台 4 个独立 Mesh（4 跳台共 16 次 draw call）且依赖已无其他调用者的 `applyShadowFlags`；改为全跳台共享 `ramp-entry-poles`/`ramp-entry-flags` 两套 `InstancedMesh`（2 次 draw call），旗面加 `side*0.35` 朝向与雪道旗门一致，移除未使用的 `applyShadowFlags`；补接入断言（`c1ed219`）。
+- **轮 13（跳台雪面材质一致性）**：跳台雪面材质仅挂地形法线/粗糙度贴图，未复用宏观雪包/两侧雪堆/压雪粗糙度注入，与周围雪地在近景明暗上脱节；`addRamps` 中对共享 `snowMat` 调用 `applyTerrainSnowShader(snowMat)`，与地形共享 `terrain-snow-macro-v1` 着色器缓存键，保持顶点色/物理碰撞不变，补缓存键与接入断言（`bc34787`）。
 
 ### 11.4 验证命令（静态/命令行，无浏览器/GUI）
 
