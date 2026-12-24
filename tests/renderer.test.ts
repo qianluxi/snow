@@ -25,11 +25,15 @@ import {
   TERRAIN_MACRO_NORMAL_STRENGTH,
   TERRAIN_MACRO_SHADER_GLSL,
   TERRAIN_BANK_NORMAL_STRENGTH,
+  TERRAIN_CORDUROY_LANES,
+  TERRAIN_CORDUROY_RIB_AMPLITUDE,
+  TERRAIN_CORDUROY_RIB_FREQ,
   TERRAIN_SKIRT_COLUMNS,
   TERRAIN_SKIRT_WIDTH,
   TERRAIN_STEP,
   TRAIL_CAPACITY,
   TREE_VARIANTS,
+  OUTDOOR_FOREST_COUNT,
   backdropWeatherHaze,
   buildOutdoorEnvironmentScene,
   cameraDipForAirTime,
@@ -64,6 +68,7 @@ import {
   landingSprayCount,
   leanTarget,
   outdoorEnvironmentTokens,
+  outdoorForestSpecs,
   polePlantDue,
   polePlantSide,
   poseTargets,
@@ -116,6 +121,7 @@ import {
   terrainGrainHeight,
   terrainGroomedBand,
   terrainGroomedHeight,
+  terrainGroomerLaneHeight,
   terrainMacroNoise,
   terrainNormalBytes,
   terrainRunFactor,
@@ -148,8 +154,14 @@ import {
   resolveSkySelection,
 } from "../src/style.ts";
 import { generateWorld, mulberry32 } from "../src/world/mountain.ts";
-import { MAX_SPEED } from "../src/config.ts";
-import { formatStartSummary, meterVisual } from "../src/ui/hud.ts";
+import { FINISH_Z, MAX_SPEED, START_Z } from "../src/config.ts";
+import {
+  HUD_MAX_SPEED_KMH,
+  courseProgressPercent,
+  formatStartSummary,
+  meterVisual,
+  speedGaugePercent,
+} from "../src/ui/hud.ts";
 import type { SaveData } from "../src/persistence.ts";
 
 test("leanTarget：e=0 回正，e>0（右转）绕 z 轴正向旋转，e<0 反号", () => {
@@ -1117,12 +1129,58 @@ test("雪面高度场周期连续：细颗粒与风吹雪脊在贴图边界回�
       expected[i] =
         expected[i] / total +
         terrainGroomedHeight(x, y, size) +
+        terrainGroomerLaneHeight(x, y, size) +
         terrainSastrugiHeight(x, y, size) +
         terrainGrainHeight(x, y, size, seed);
     }
   }
   const field = createTerrainHeightField(size, seed);
   assert.deepEqual(Array.from(field), Array.from(expected), "高度场应由周期噪声层构成");
+});
+
+test("压雪机行道与细棱：双尺度压雪法线、周期无缝且只影响渲染贴图", () => {
+  const size = 64;
+  assert.equal(TERRAIN_CORDUROY_LANES, 2);
+  assert.equal(TERRAIN_CORDUROY_RIB_FREQ, 80);
+  assert.ok(TERRAIN_CORDUROY_RIB_AMPLITUDE > 0 && TERRAIN_CORDUROY_RIB_AMPLITUDE < 0.02);
+  // 行道沿 y 有深浅变化（区别于单一均质平行条纹），细棱沿 x 变化。
+  assert.notEqual(
+    terrainGroomerLaneHeight(10, 10, size),
+    terrainGroomerLaneHeight(10, 32, size),
+    "压雪机行道应沿 y 变化",
+  );
+  assert.notEqual(
+    terrainGroomerLaneHeight(10, 10, size),
+    terrainGroomerLaneHeight(11, 10, size),
+    "压雪细棱应沿 x 变化",
+  );
+  for (const y of [0, 13, 63]) {
+    assert.ok(
+      Math.abs(terrainGroomerLaneHeight(0, y, size) - terrainGroomerLaneHeight(size, y, size)) < 1e-9,
+      "压雪行道 x 向边界应连续",
+    );
+  }
+  for (const x of [0, 11, 63]) {
+    assert.ok(
+      Math.abs(terrainGroomerLaneHeight(x, 0, size) - terrainGroomerLaneHeight(x, size, size)) < 1e-9,
+      "压雪行道 y 向边界应连续",
+    );
+  }
+  let maxAbs = 0;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const value = terrainGroomerLaneHeight(x, y, size);
+      assert.ok(Number.isFinite(value));
+      maxAbs = Math.max(maxAbs, Math.abs(value));
+    }
+  }
+  assert.ok(maxAbs <= TERRAIN_CORDUROY_RIB_AMPLITUDE + 1e-12, `细棱幅度应有界：${maxAbs}`);
+  assert.equal(
+    terrainGroomerLaneHeight(Number.NaN, Number.NaN, size),
+    terrainGroomerLaneHeight(0, 0, size),
+    "非有限坐标安全回落",
+  );
+  assert.equal(terrainGroomerLaneHeight(3, 4, Number.NaN), terrainGroomerLaneHeight(3, 4, 1), "非法尺寸按 1 处理");
 });
 
 test("程序化雪面贴图：高度场确定、法线/粗糙度字节范围合法", () => {
@@ -1690,6 +1748,23 @@ test("HUD 动态仪表映射：换刃/重心数值、左右填充位置与正负
   assert.deepEqual(meterVisual(Number.POSITIVE_INFINITY), meterVisual(0));
 });
 
+test("HUD 速度仪表与赛道进度：按限速/终点换算并夹取", () => {
+  assert.ok(Math.abs(HUD_MAX_SPEED_KMH - MAX_SPEED * 3.6) < 1e-9, "速度仪表满量程应等于物理限速 km/h");
+  assert.equal(speedGaugePercent(0), 0);
+  assert.ok(Math.abs(speedGaugePercent(HUD_MAX_SPEED_KMH) - 100) < 1e-12);
+  assert.ok(Math.abs(speedGaugePercent(HUD_MAX_SPEED_KMH / 2) - 50) < 1e-12);
+  assert.equal(speedGaugePercent(HUD_MAX_SPEED_KMH * 2), 100, "超速应夹取到 100%");
+  assert.equal(speedGaugePercent(-12), 0, "负速度按 0 处理");
+  assert.equal(speedGaugePercent(Number.NaN), 0, "非有限速度按 0 处理");
+  assert.ok(Math.abs(speedGaugePercent(50, 0) - (50 / HUD_MAX_SPEED_KMH) * 100) < 1e-12, "非法满量程回退默认");
+  assert.equal(courseProgressPercent(START_Z), 0);
+  assert.ok(Math.abs(courseProgressPercent(FINISH_Z) - 100) < 1e-12);
+  assert.ok(Math.abs(courseProgressPercent((START_Z + FINISH_Z) / 2) - 50) < 1e-12);
+  assert.equal(courseProgressPercent(FINISH_Z + 100), 100, "越过终点夹取到 100%");
+  assert.equal(courseProgressPercent(START_Z - 50), 0, "起点前夹取到 0%");
+  assert.equal(courseProgressPercent(Number.NaN), 0, "非有限 z 回退起点");
+});
+
 test("落地雪爆参数：随滞空与落地速度增强并向安全边界夹取", () => {
   const small = landingEffectSpec(0.05, 4);
   const big = landingEffectSpec(1.2, 26);
@@ -1877,6 +1952,26 @@ test("户外环境贴图：程序化天空/太阳/雪山/雪地场景替代 Room
   }
   assert.ok(maxSnowY - minSnowY > 0.05, "环境雪面应体现真实高度场起伏");
   assert.ok(mountains.children.length >= 4, "环状远山应覆盖全方向");
+  const envSun = scene.getObjectByName("env-sun") as THREE.Mesh | undefined;
+  assert.ok(envSun && envSun.material instanceof THREE.MeshBasicMaterial, "环境场景应含太阳圆盘");
+  assert.ok(envSun.position.length() > 30 && envSun.position.y > 0, "太阳应位于天空上方远处");
+  const envForest = scene.getObjectByName("env-forest") as THREE.Group | undefined;
+  assert.ok(envForest && envForest.children.length === 2, "环境场景应含环绕松林与雪帽两组实例");
+  const canopyMesh = envForest.getObjectByName("env-forest-canopy") as THREE.InstancedMesh | undefined;
+  const capMesh = envForest.getObjectByName("env-forest-snowcap") as THREE.InstancedMesh | undefined;
+  assert.ok(canopyMesh && capMesh, "松林应使用 InstancedMesh");
+  assert.equal(canopyMesh.count, OUTDOOR_FOREST_COUNT);
+  assert.equal(capMesh.count, OUTDOOR_FOREST_COUNT);
+  assert.equal(canopyMesh.geometry, capMesh.geometry, "树冠与雪帽应共享同一锥体几何");
+  const forestSpecs = outdoorForestSpecs();
+  assert.equal(forestSpecs.length, OUTDOOR_FOREST_COUNT);
+  assert.deepEqual(forestSpecs, outdoorForestSpecs(), "环绕松林规格应固定种子可复现");
+  for (const spec of forestSpecs) {
+    assert.ok(spec.radius >= 27 && spec.radius <= 32.5, "松林应分布在环绕半径带内");
+    assert.ok(spec.height >= 2.6 && spec.height <= 5.1, "松林高度应有变化且有界");
+    assert.ok(spec.width >= 0.85 && spec.width <= 1.4, "松林宽度应有变化且有界");
+    assert.ok(Number.isFinite(spec.angle + spec.tone + spec.yaw));
+  }
   const mountainMeshes = mountains.children.map((child) => child as THREE.Mesh);
   const sharedRangeGeometry = mountainMeshes[0].geometry;
   const rotations = new Set<number>();

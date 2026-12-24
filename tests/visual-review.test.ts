@@ -14,9 +14,12 @@ import {
   DISTANT_GEOMETRY_MIN_WAVELENGTH_FACTOR,
   DISTANT_GRID_SPACING,
   DISTANT_RANGE,
+  FINISH_BANNER_CHECKERS_X,
+  FINISH_BANNER_CHECKERS_Y,
   RIDGE_DETAIL_GLSL,
   TERRAIN_MACRO_SHADER_GLSL,
   distantGeometryMinNoiseWavelength,
+  finishBannerCheck,
   finishCameraFraming,
   finishGateSpec,
   startCameraFraming,
@@ -108,6 +111,26 @@ test("构图还原与远山：相机 pitch 与 golden 对齐，终点门低矮�
   assert.ok(gate.z > FINISH_Z && gate.z - FINISH_Z <= 12, `终点门应位于终点前方：${gate.z}`);
   assert.ok(gate.halfSpan > 1 && gate.halfSpan < 6, `终点门跨度应收窄：${gate.halfSpan}`);
   assert.ok(gate.poleHeight <= 3.2 && gate.bannerTop <= 3.2, `终点门应低矮：${JSON.stringify(gate)}`);
+  // 终点横幅红白棋盘格：按列/行交替，主色格与外色格各占一半，非法输入安全回落。
+  assert.equal(FINISH_BANNER_CHECKERS_X, 8);
+  assert.equal(FINISH_BANNER_CHECKERS_Y, 2);
+  let mainCells = 0;
+  let altCells = 0;
+  for (let row = 0; row < FINISH_BANNER_CHECKERS_Y; row++) {
+    for (let col = 0; col < FINISH_BANNER_CHECKERS_X; col++) {
+      const isMain = finishBannerCheck(
+        (col + 0.5) / FINISH_BANNER_CHECKERS_X,
+        (row + 0.5) / FINISH_BANNER_CHECKERS_Y,
+      );
+      assert.equal(isMain, (col + row) % 2 === 0, `棋盘格 (${col},${row}) 应交替`);
+      if (isMain) mainCells += 1;
+      else altCells += 1;
+    }
+  }
+  assert.equal(mainCells, altCells, "棋盘格红白面积应对半");
+  assert.equal(finishBannerCheck(Number.NaN, Number.NaN), true, "非有限输入回落左上格");
+  assert.equal(finishBannerCheck(2, -1), finishBannerCheck(0.999999, 0), "越界输入应夹取到边界格");
+  assert.equal(finishBannerCheck(0, 0, 0, -2), true, "非法行列数回退默认棋盘格");
 
   // 远山细分翻倍：301×65（基线 151×33），最细几何噪声波长仍 ≥4×网格间距；片元细节承担更细岩雪变化。
   assert.ok(DISTANT_RANGE.columns >= 301 && DISTANT_RANGE.rows >= 65);
