@@ -112,6 +112,29 @@ export interface FinishGateSpec {
   bannerTop: number;
 }
 
+/** 终点横幅棋盘格列/行数（参考旗门/终点设施：红白棋格比纯红横幅更有竞速识别度）。 */
+export const FINISH_BANNER_CHECKERS_X = 8;
+export const FINISH_BANNER_CHECKERS_Y = 2;
+
+/**
+ * 纯函数：终点横幅棋盘格（u/v ∈ [0,1]，返回 true 为主色格）。
+ * 越界/非有限输入按 0 处理，cols/rows 非法时回退默认值。
+ */
+export function finishBannerCheck(
+  u: number,
+  v: number,
+  cols = FINISH_BANNER_CHECKERS_X,
+  rows = FINISH_BANNER_CHECKERS_Y,
+): boolean {
+  const c = Number.isFinite(cols) && cols >= 1 ? Math.floor(cols) : FINISH_BANNER_CHECKERS_X;
+  const r = Number.isFinite(rows) && rows >= 1 ? Math.floor(rows) : FINISH_BANNER_CHECKERS_Y;
+  const cu = clamp(Number.isFinite(u) ? u : 0, 0, 0.999999);
+  const cv = clamp(Number.isFinite(v) ? v : 0, 0, 0.999999);
+  const col = Math.min(c - 1, Math.floor(cu * c));
+  const row = Math.min(r - 1, Math.floor(cv * r));
+  return (col + row) % 2 === 0;
+}
+
 /** 纯函数：终点门尺寸（视觉-only，不参与碰撞/物理；低矮小型门，避免遮挡上半画面）。 */
 export function finishGateSpec(): FinishGateSpec {
   return {
@@ -1879,6 +1902,40 @@ export function createTrailStampTexture(size = 64): THREE.CanvasTexture | null {
   ctx.putImageData(image, 0, 0);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.NoColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+/**
+ * 程序化终点横幅棋盘格贴图（红白格，参考旗门/终点设施）：不引入外部图片，
+ * 贴到终点门横幅与顶部小旗；无 document 环境（node 单测）返回 null，材质回退纯色。
+ */
+export function createFinishBannerTexture(
+  cols = FINISH_BANNER_CHECKERS_X,
+  rows = FINISH_BANNER_CHECKERS_Y,
+  cell = 16,
+): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const c = Number.isFinite(cols) && cols >= 1 ? Math.floor(cols) : FINISH_BANNER_CHECKERS_X;
+  const r = Number.isFinite(rows) && rows >= 1 ? Math.floor(rows) : FINISH_BANNER_CHECKERS_Y;
+  const cellSize = Number.isFinite(cell) && cell >= 2 ? Math.floor(cell) : 16;
+  const canvas = document.createElement("canvas");
+  canvas.width = c * cellSize;
+  canvas.height = r * cellSize;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  for (let row = 0; row < r; row++) {
+    for (let col = 0; col < c; col++) {
+      ctx.fillStyle = finishBannerCheck((col + 0.5) / c, (row + 0.5) / r, c, r)
+        ? STYLE.markerRed
+        : STYLE.markerFlag;
+      ctx.fillRect(col * cellSize, row * cellSize, cellSize, cellSize);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
@@ -4744,8 +4801,10 @@ export class Renderer {
       flatShading: true,
     });
     const bannerGeo = new THREE.BoxGeometry(spec.halfSpan * 2 + 0.8, spec.bannerTop - spec.bannerBottom, 0.5);
+    const bannerTexture = createFinishBannerTexture();
     const bannerMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(STYLE.markerRed),
+      color: new THREE.Color(bannerTexture ? "#ffffff" : STYLE.markerRed),
+      map: bannerTexture ?? undefined,
       roughness: 0.65,
       flatShading: true,
     });
@@ -4755,6 +4814,7 @@ export class Renderer {
       roughness: 0.6,
       flatShading: true,
     });
+    const pennantGeo = new THREE.BoxGeometry(0.95, 0.55, 0.06);
     for (const side of [-1, 1]) {
       const x = side * spec.halfSpan;
       const ground = heightAt(x, spec.z);
@@ -4762,6 +4822,12 @@ export class Renderer {
       pole.position.set(x, ground + spec.poleHeight / 2, spec.z);
       pole.castShadow = this.profile.shadows;
       group.add(pole);
+      // 杆顶小旗（棋格与横幅同贴图）：与参考图旗门/终点设施呼应。
+      const pennant = new THREE.Mesh(pennantGeo, bannerMat);
+      pennant.position.set(x - side * 0.52, ground + spec.poleHeight + 0.12, spec.z);
+      pennant.rotation.y = side * 0.22;
+      pennant.castShadow = this.profile.shadows;
+      group.add(pennant);
     }
     const groundCenter = heightAt(0, spec.z);
     const banner = new THREE.Mesh(bannerGeo, bannerMat);
