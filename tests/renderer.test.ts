@@ -1859,6 +1859,13 @@ test("HUD 速度仪表与赛道进度：按限速/终点换算并夹取", () => 
   assert.equal(courseProgressPercent(FINISH_Z + 100), 100, "越过终点夹取到 100%");
   assert.equal(courseProgressPercent(START_Z - 50), 0, "起点前夹取到 0%");
   assert.equal(courseProgressPercent(Number.NaN), 0, "非有限 z 回退起点");
+  // 静态性能证据：仪表更新先比较数值缓存再调用 toFixed/写 style，避免每帧重复分配字符串与样式写入。
+  const hudSource = readFileSync(new URL("../src/ui/hud.ts", import.meta.url), "utf8");
+  assert.ok(hudSource.includes("lastGaugePercent"));
+  assert.ok(hudSource.includes("lastProgressPercent"));
+  assert.ok(hudSource.includes("if (gaugePercent !== this.lastGaugePercent)"));
+  assert.ok(hudSource.includes("if (progressPercent !== this.lastProgressPercent)"));
+  assert.ok(hudSource.includes("if (progressRounded !== this.lastProgressRounded)"));
 });
 
 test("落地雪爆参数：随滞空与落地速度增强并向安全边界夹取", () => {

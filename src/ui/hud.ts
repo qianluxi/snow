@@ -100,10 +100,10 @@ export class Hud {
   private lastToast = "";
   private lastJumpText = "";
   private jumpVisible = false;
-  private lastSpeedText = "";
-  private lastGaugeWidth = "";
-  private lastProgressWidth = "";
-  private lastProgressLabel = "";
+  private lastSpeedKmh = Number.NaN;
+  private lastGaugePercent = Number.NaN;
+  private lastProgressPercent = Number.NaN;
+  private lastProgressRounded = Number.NaN;
 
   constructor(root: HTMLElement) {
     root.innerHTML = `
@@ -228,29 +228,26 @@ export class Hud {
 
   update(state: SkiState, info: HudInfo): void {
     const speedKmh = Math.round(horizontalSpeed(state) * 3.6);
-    const speedText = String(speedKmh);
-    if (speedText !== this.lastSpeedText) {
-      this.speedEl.textContent = speedText;
-      this.lastSpeedText = speedText;
-    }
-    const gaugePercent = speedGaugePercent(speedKmh);
-    const gaugeWidth = `${gaugePercent.toFixed(1)}%`;
-    if (gaugeWidth !== this.lastGaugeWidth) {
-      this.speedGaugeEl.style.width = gaugeWidth;
-      this.lastGaugeWidth = gaugeWidth;
+    if (speedKmh !== this.lastSpeedKmh) {
+      this.lastSpeedKmh = speedKmh;
+      this.speedEl.textContent = String(speedKmh);
       this.speedGaugeEl.parentElement?.setAttribute("aria-valuenow", String(speedKmh));
     }
+    const gaugePercent = speedGaugePercent(speedKmh);
+    if (gaugePercent !== this.lastGaugePercent) {
+      this.lastGaugePercent = gaugePercent;
+      this.speedGaugeEl.style.width = `${gaugePercent.toFixed(1)}%`;
+    }
     const progressPercent = courseProgressPercent(state.z);
-    const progressWidth = `${progressPercent.toFixed(1)}%`;
-    if (progressWidth !== this.lastProgressWidth) {
-      this.progressEl.style.width = progressWidth;
-      this.lastProgressWidth = progressWidth;
+    if (progressPercent !== this.lastProgressPercent) {
+      this.lastProgressPercent = progressPercent;
+      this.progressEl.style.width = `${progressPercent.toFixed(1)}%`;
       this.progressEl.parentElement?.setAttribute("aria-valuenow", String(Math.round(progressPercent)));
     }
-    const progressLabel = `${Math.round(progressPercent)}%`;
-    if (progressLabel !== this.lastProgressLabel) {
-      this.progressLabelEl.textContent = progressLabel;
-      this.lastProgressLabel = progressLabel;
+    const progressRounded = Math.round(progressPercent);
+    if (progressRounded !== this.lastProgressRounded) {
+      this.lastProgressRounded = progressRounded;
+      this.progressLabelEl.textContent = `${progressRounded}%`;
     }
     this.distanceEl.textContent = `${Math.max(0, state.z - START_Z).toFixed(0)} m`;
     this.dropEl.textContent = `${Math.max(0, state.y < 0 ? -state.y : 0).toFixed(0)} m`;
