@@ -5255,6 +5255,8 @@ export class Renderer {
       roughnessMap: terrainMat?.roughnessMap ?? null,
       side: THREE.DoubleSide,
     });
+    // 跳台雪面复用与地形一致的宏观雪包/两侧雪堆/压雪粗糙度 Shader，避免跳台与周围雪地质感脱节。
+    applyTerrainSnowShader(snowMat);
     this.terrainMaterials.push(snowMat);
     for (const ramp of world.ramps) {
       const data = rampSurfaceData(

@@ -984,6 +984,10 @@ test("跳台安全网布局：覆盖唇口落地缓冲、左右对称、位于�
   assert.ok(source.includes('entryFlags.name = "ramp-entry-flags"'));
   assert.ok(source.includes("new THREE.InstancedMesh(entryPoleGeo, entryMat, entryCount)"));
   assert.ok(source.includes("new THREE.InstancedMesh(entryFlagGeo, entryMat, entryCount)"));
+  assert.ok(source.includes("applyTerrainSnowShader(snowMat)"), "跳台雪面应复用地形宏观雪面 Shader");
+  const rampMat = new THREE.MeshStandardMaterial();
+  applyTerrainSnowShader(rampMat);
+  assert.equal(rampMat.customProgramCacheKey(), "terrain-snow-macro-v1", "跳台与地形共享同一着色器缓存键");
 
   // 菱形网面纹理：网线按 ±45° 周期分布、贴图边界连续、透空区域保留，避免整块半透明色板。
   assert.ok(RAMP_NET_GRID_CELLS >= 2 && RAMP_NET_THREAD_WIDTH > 0 && RAMP_NET_THREAD_WIDTH < 0.45);
