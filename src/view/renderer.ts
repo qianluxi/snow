@@ -2997,6 +2997,26 @@ export function snowCapTintHex(baseHex: string, tintHex: string): string {
   return `#${channels.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
+/** 雪粒/喷雪受光色：贴近雪色，同时按晴天/黄昏太阳色偏暖（参考逆光雪粉颗粒）。 */
+export const SNOW_PARTICLE_CLEAR_WARM_MIX = 0.36;
+/** 云量对太阳暖色的削弱（暴雪/阴天雪粒更接近灰白雾色）。 */
+export const SNOW_PARTICLE_CLOUD_DAMPING = 0.55;
+/** 雪粒基色向当前 snowTint 的混合比例（保留雪白主体，避免整片染色）。 */
+export const SNOW_PARTICLE_SNOW_TINT_MIX = 0.3;
+
+/**
+ * 纯函数：雪粒/喷雪粒子颜色（sRGB hex）。
+ * 以雪白混当前 snowTint 为基底，再按（1 - 云量×削弱系数）混入太阳色：
+ * 黄昏/清晨得到暖色逆光颗粒，晴天白色雪粒略微偏暖，暴雪阴天保持接近灰白；
+ * 非法/非有限输入安全回落，输出始终为小写 6 位 hex。
+ */
+export function snowParticleTint(snowTintHex: string, sunColorHex: string, cloudCover: number): string {
+  const snowBase = mixHexColor("#ffffff", snowTintHex, SNOW_PARTICLE_SNOW_TINT_MIX);
+  const cloud = clamp(Number.isFinite(cloudCover) ? cloudCover : 0, 0, 1);
+  const warmMix = SNOW_PARTICLE_CLEAR_WARM_MIX * (1 - cloud * SNOW_PARTICLE_CLOUD_DAMPING);
+  return mixHexColor(snowBase, sunColorHex, warmMix);
+}
+
 function cloneWeather(tokens: WeatherTokens): WeatherTokens {
   return { ...tokens };
 }
@@ -4017,6 +4037,9 @@ export class Renderer {
     this.snowMaterial.uniforms.uOpacity.value = tokens.snowOpacity;
     this.snowMaterial.uniforms.uSize.value = this.profile.snowSize * tokens.snowSizeScale;
     this.snowMaterial.uniforms.uDensity.value = tokens.snowDensity;
+    const particleColor = snowParticleTint(tokens.snowTint, tokens.sunColor, tokens.cloudCover);
+    this.snowMaterial.uniforms.uColor.value.set(particleColor);
+    this.sprayMaterial.uniforms.uColor.value.set(particleColor);
   }
 
   private updateWeather(dt: number): void {

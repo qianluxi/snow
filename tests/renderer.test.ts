@@ -97,6 +97,7 @@ import {
   skiSectionAt,
   skiTipLayout,
   snowCapTintHex,
+  snowParticleTint,
   skyCloudCoverage,
   skyCloudThreshold,
   skyGradientMix,
@@ -484,6 +485,45 @@ test("树雪/岩雪天气着色：白昼保持本色、黄昏偏暖、非法十�
   assert.equal(snowCapTintHex("#f4fbff", "bad"), "#f4fbff", "非法 tint 保持底色");
   assert.equal(snowCapTintHex("bad", "#ffe0c7"), "#ffffff", "非法 base 回落白色");
   assert.equal(snowCapTintHex("#F4FBFF", "#FFFFFF"), "#f4fbff", "输出小写规范十六进制");
+});
+
+test("雪粒/喷雪受光色：随黄昏太阳色偏暖、云量增厚回落灰白且非有限输入安全", () => {
+  const hex = /^#[0-9a-f]{6}$/;
+  const day = snowParticleTint("#ffffff", "#fff4e2", 0.18);
+  const dusk = snowParticleTint("#ffe0c7", "#ffb27a", 0.18);
+  const duskStorm = snowParticleTint("#ffe0c7", "#ffb27a", 0.88);
+  for (const value of [day, dusk, duskStorm]) assert.match(value, hex);
+  const channels = (value: string): [number, number, number] => [
+    Number.parseInt(value.slice(1, 3), 16),
+    Number.parseInt(value.slice(3, 5), 16),
+    Number.parseInt(value.slice(5, 7), 16),
+  ];
+  const [dr, dg, db] = channels(dusk);
+  assert.ok(dr > db && dr >= dg, `黄昏雪粒应偏暖：${dusk}`);
+  const [sr, sg, sb] = channels(duskStorm);
+  assert.ok(sr >= sb && sg >= sb, `黄昏暴雪雪粒仍略暖灰：${duskStorm}`);
+  assert.ok(
+    Math.abs(sr - sb) < Math.abs(dr - db),
+    "云量增加应削弱太阳暖色对雪粒的染色",
+  );
+  const [dayR, dayG, dayB] = channels(day);
+  assert.ok(dayR >= dayG && dayG >= dayB, `晴天雪粒应接近暖白：${day}`);
+  // 非法/非有限输入安全回落为合法 hex（不抛错、不出现 NaN）。
+  assert.match(snowParticleTint("bad", "#ffb27a", 0.2), hex);
+  assert.match(snowParticleTint("#ffe0c7", "bad", Number.NaN), hex);
+  assert.match(snowParticleTint("#ffe0c7", "#ffb27a", Number.POSITIVE_INFINITY), hex);
+  assert.equal(
+    snowParticleTint("#ffe0c7", "#ffb27a", Number.NaN),
+    snowParticleTint("#ffe0c7", "#ffb27a", 0),
+    "非有限云量按 0 处理",
+  );
+});
+
+test("雪粒/喷雪天气接入：渲染材质 uColor 在 applyWeather 中同步天气受光色", () => {
+  const source = readFileSync(new URL("../src/view/renderer.ts", import.meta.url), "utf8");
+  assert.ok(source.includes("snowParticleTint(tokens.snowTint, tokens.sunColor, tokens.cloudCover)"));
+  assert.ok(source.includes("this.snowMaterial.uniforms.uColor.value.set(particleColor)"));
+  assert.ok(source.includes("this.sprayMaterial.uniforms.uColor.value.set(particleColor)"));
 });
 
 test("粗糙度 FBM：同种子确定、不同种子有差异且保持 0.78–0.96 范围", () => {
