@@ -19,6 +19,7 @@ import {
   RIDGE_DETAIL_GLSL,
   TERRAIN_MACRO_SHADER_GLSL,
   distantGeometryMinNoiseWavelength,
+  createFinishBannerTexture,
   finishBannerCheck,
   finishCameraFraming,
   finishGateSpec,
@@ -131,6 +132,7 @@ test("构图还原与远山：相机 pitch 与 golden 对齐，终点门低矮�
   assert.equal(finishBannerCheck(Number.NaN, Number.NaN), true, "非有限输入回落左上格");
   assert.equal(finishBannerCheck(2, -1), finishBannerCheck(0.999999, 0), "越界输入应夹取到边界格");
   assert.equal(finishBannerCheck(0, 0, 0, -2), true, "非法行列数回退默认棋盘格");
+  assert.equal(createFinishBannerTexture(), null, "无 document 环境应安全回退纯色（不依赖 DOM）");
 
   // 远山细分翻倍：301×65（基线 151×33），最细几何噪声波长仍 ≥4×网格间距；片元细节承担更细岩雪变化。
   assert.ok(DISTANT_RANGE.columns >= 301 && DISTANT_RANGE.rows >= 65);

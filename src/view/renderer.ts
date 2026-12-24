@@ -4822,9 +4822,9 @@ export class Renderer {
       pole.position.set(x, ground + spec.poleHeight / 2, spec.z);
       pole.castShadow = this.profile.shadows;
       group.add(pole);
-      // 杆顶小旗（棋格与横幅同贴图）：与参考图旗门/终点设施呼应。
+      // 杆顶小旗（棋格与横幅同贴图）：挂在立柱顶段内侧，整体高度不超过立柱高度，避免抬高终点门遮挡上半画面。
       const pennant = new THREE.Mesh(pennantGeo, bannerMat);
-      pennant.position.set(x - side * 0.52, ground + spec.poleHeight + 0.12, spec.z);
+      pennant.position.set(x - side * 0.52, ground + spec.poleHeight - 0.45, spec.z);
       pennant.rotation.y = side * 0.22;
       pennant.castShadow = this.profile.shadows;
       group.add(pennant);
