@@ -41,6 +41,9 @@ import {
   TERRAIN_SKIRT_WIDTH,
   TERRAIN_STEP,
   TRAIL_CAPACITY,
+  TRAIL_MARKER_END_Z,
+  TRAIL_MARKER_START_Z,
+  trailMarkerSpecs,
   TREE_VARIANTS,
   OUTDOOR_FOREST_COUNT,
   backdropWeatherHaze,
@@ -905,6 +908,29 @@ test("跳台几何：雪面顶面 + 两侧积雪切面 + 边缘雪脊轮廓，�
     assert.equal(ramp.radius, 4.4, "触发半径不变");
     assert.ok(ramp.kick >= 2.8 && ramp.kick <= 3.6);
   }
+});
+
+test("雪道旗门标记：实例化规格贴地、左右对称、红蓝交替，渲染侧仅 2 个 InstancedMesh", () => {
+  const specs = trailMarkerSpecs();
+  assert.deepEqual(specs, trailMarkerSpecs(), "旗门规格应固定确定");
+  const countPerSide = Math.floor((TRAIL_MARKER_END_Z - TRAIL_MARKER_START_Z) / 40) + 1;
+  assert.equal(specs.length, countPerSide * 2);
+  for (const spec of specs) {
+    assert.ok(Number.isFinite(spec.x + spec.y + spec.z));
+    assert.ok(Math.abs(spec.x) > 1, "旗杆应位于雪道两侧边界");
+    assert.ok(spec.y <= 0 && spec.y > -400, "旗杆应贴合 heightAt 地面高度");
+    const left = specs.find((entry) => entry.side === -1 && entry.z === spec.z);
+    const right = specs.find((entry) => entry.side === 1 && entry.z === spec.z);
+    assert.ok(left && right && Math.abs(left.x + right.x) < 1e-9, "左右旗门应镜像对称");
+  }
+  const reds = specs.filter((spec) => spec.red).length;
+  assert.ok(reds > 0 && reds < specs.length, "红蓝分段应交替出现");
+  const source = readFileSync(new URL("../src/view/renderer.ts", import.meta.url), "utf8");
+  assert.ok(source.includes('poles.name = "course-poles"'));
+  assert.ok(source.includes('flags.name = "course-flags"'));
+  assert.ok(source.includes("new THREE.InstancedMesh(poleGeo, poleMat, specs.length)"));
+  assert.ok(source.includes("new THREE.InstancedMesh(flagGeo, flagMat, specs.length)"));
+  assert.ok(source.includes("poles.setColorAt(index, color)"), "旗杆红蓝分段应通过实例色保留");
 });
 
 test("跳台安全网布局：覆盖唇口落地缓冲、左右对称、位于滑行面外侧（参考雪公园设施）", () => {

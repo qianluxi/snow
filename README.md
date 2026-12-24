@@ -141,7 +141,7 @@ npm run docs:check                          # 校验 README/graphics-plan 的测
 
 ## 测试覆盖
 
-`npm test` 使用 Node 原生 TypeScript 类型擦除与 `node:test`，当前共 145 项，覆盖：
+`npm test` 使用 Node 原生 TypeScript 类型擦除与 `node:test`，当前共 146 项，覆盖：
 
 - `tests/heightfield.test.ts`：出发平台平坦、主降坡单调、走廊平均坡度 15°–32°、走廊内无逆坡、侧坡 ≤4 m、细节 ≤0.4 m、法线单位化、剖面采样一致；雪道横向起伏与大尺度雪包 `snowPackHeight` 进入 `heightAt()`（中央相对平整、两侧抬升成雪堆、外缘回落、左右对称、幅度有界、雪堆外缘带风吹雪脊沿程起伏 `snowBankWindFactor`，渲染地形与 `normalAt` 同步）。
 - `tests/ski.test.ts`：平坡不异常下滑、下坡加速、刹车减速、收身 `tuck` 在解析斜坡直滑 5 s 后末速度/位移更大且速度 ≤`MAX_SPEED`、机械能不增（并校验不按加速时与改动前基线逐值一致）、刹车优先于收身（`tuck+brake` 与单纯 `brake` 逐值一致）、ollie 腾空后 `tuck` 与不 `tuck` 轨迹逐值一致、`e=±1` 曲率符号与速度相关转向、空中不转向且禁止二段跳、ollie 起跳与落地、跳台与 ollie 互斥、越界重置内缩 ≥2 m 并清零速度、结束条件仅认 `z ≥ finishZ`、低速 3 秒卡死与解除、固定种子随机输入 60 s（无 NaN、速度 ≤45 m/s、机械能不增）、ollie 冲量能量有界、固定种子 120 s 固定步长循环仿真（单帧步数上限、位置越界重置、实体数量不增长）。

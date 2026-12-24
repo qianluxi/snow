@@ -444,7 +444,7 @@
 ### 10.3 本轮验证记录（实际执行）
 
 - `npm run typecheck`、`npm run build`：通过。
-- `npm test`：**145 项**全部通过（含专家意见 4：天空卷云/增强太阳光晕、远景山体几何噪声带限与片元细节 Shader、雪道横向雪包进入 heightAt、森林密度带与连续林线、树宽/倾斜碰撞包围体、天气全矩阵与 low 全时段补偿、环境场景复用真实天空/远山/雪面、区域 SSIM 视觉差异工具与构建元数据校验等断言）。
+- `npm test`：**146 项**全部通过（含专家意见 4：天空卷云/增强太阳光晕、远景山体几何噪声带限与片元细节 Shader、雪道横向雪包进入 heightAt、森林密度带与连续林线、树宽/倾斜碰撞包围体、天气全矩阵与 low 全时段补偿、环境场景复用真实天空/远山/雪面、区域 SSIM 视觉差异工具与构建元数据校验等断言）。
 - 截图基线：用提交 `7287c7c` 构建重出（capture.json/bench.json 均 `gitDirty=false`）——`low/med/high` 各 7 张 + `med/dusk`、`med/storm`、`med/1024x768`、`med/720x1280` 各 7 张，共 49 张；人工复检白天/黄昏/暴雪/竖屏：天空连续渐变无水平色带、远山雪峰与冷蓝阴影/暖色地平线衔接、后段无浮空山体或平涂雾带、暴雪远山淡入雾中。
 - `npm run visual:diff -- --self-test` 通过；对上述 7 组配置逐组 `--capture` 重捕获比对全部 PASS（每组 7 张，阈值 mean≤6/255、changed≤20%）。
 - `npm run bench -- --quality=low|med|high` 重跑：swiftshader 下 draw calls `223 / 376 / 377`（E18 为 205/332/334），triangles `≈343k / 424k / 424k`，textures `6 / 8 / 10`；软件渲染 rAF 数值不代表真机帧率，真机按 `docs/perf-checklist.md` 人工采样。
@@ -469,9 +469,9 @@
 | 四 视觉差异检测验收偏松 + `--no-build` 隐患 | `visual-diff --capture` 移除 `--no-build` 自动构建；`ensureBuild` 写 `dist/build-meta.json`（Git SHA + 源码 SHA-256），捕获后 `verifyBuildMeta()` 校验；`png.mjs` 新增四区域检测与 SSIM，`visual-diff` 新增 `--max-region-mean`（默认 8）、`--min-ssim`（默认 0.9）、`--save-golden` 历史黄金基线（不覆盖已有） | `scripts/lib/cdp.mjs` / `scripts/lib/png.mjs` / `scripts/visual-diff.mjs` |
 | 五 天气组合验收不足 + low 档亮度 + 户外反射 | `composeWeatherTokens` 对 low 档清晨/黄昏同样叠加 `LOW_TIER_LIGHT_BOOST` 并保留时间基色；新增三时间×三天气×三画质全矩阵测试；`buildOutdoorEnvironmentScene` 复用实际 `SKY_FRAGMENT_SHADER`、`distantMountainGeometry` 环状 4 层远山与 `heightAt` 采样雪面 | `src/style.ts` / `src/view/renderer.ts` |
 | 六-1/六-2 性能与真机 GPU | 复核树木实例按变体×远近 LOD 分组（未增数量）；`bench` 新增 `--gpu`（不加 swiftshader 参数）与 `--width/--height`，报告记录 `requestedGpu/width/height`，支持 1920×1080 med、2560×1440 high、720×1280 low/med 采样 | `scripts/lib/cdp.mjs` / `scripts/bench.mjs` |
-| 六-3 测试统计不一致 | 新增 `scripts/test-stats.mjs`（`npm run docs:check`）统计 `test()` 声明数并校验 README 与本文档；当前源码声明与运行均为 145 项 | `scripts/test-stats.mjs` / `package.json` / `README.md` / `docs/graphics-improvement-plan.md` |
+| 六-3 测试统计不一致 | 新增 `scripts/test-stats.mjs`（`npm run docs:check`）统计 `test()` 声明数并校验 README 与本文档；当前源码声明与运行均为 146 项 | `scripts/test-stats.mjs` / `package.json` / `README.md` / `docs/graphics-improvement-plan.md` |
 
-验证记录（仅命令行/静态，未启动 GUI 或截图）：`npm run typecheck`、`npm test`（145/145 通过）、`npm run build`、`npm run docs:check`、`npm run visual:diff -- --self-test` 均退出码 0；真实 GPU 帧率与新的截图基线需在有浏览器的环境用 `bench --gpu` 与 `capture`/`visual:diff --capture` 重出，未在本次静态验证中伪造。
+验证记录（仅命令行/静态，未启动 GUI 或截图）：`npm run typecheck`、`npm test`（146/146 通过）、`npm run build`、`npm run docs:check`、`npm run visual:diff -- --self-test` 均退出码 0；真实 GPU 帧率与新的截图基线需在有浏览器的环境用 `bench --gpu` 与 `capture`/`visual:diff --capture` 重出，未在本次静态验证中伪造。
 
 第 2 轮复核补充（保留第 1 轮已通过项，仅修正薄弱点）：
 - 渲染与碰撞的树宽/倾斜夹取集中到 `geometry.ts` 的 `TREE_WIDTH_MIN/MAX`、`TREE_TILT_LIMIT`、`treeVisualWidth/treeVisualTilt`，`renderer.ts addTrees` 与 `treeGeometry` 共用同一函数，避免两处 clamp 漂移；测试覆盖超界/NaN 输入与包络一致。
@@ -552,8 +552,8 @@
 ### 11.4 验证命令（静态/命令行，无浏览器/GUI）
 
 - `npm run typecheck`：通过。
-- `npm test`：145/145 通过。
-- `npm run docs:check`：PASS（README 与本文档 145 项一致）。
+- `npm test`：146/146 通过。
+- `npm run docs:check`：PASS（README 与本文档 146 项一致）。
 - `npm run build`：通过（tsc + vite build + build-meta）。
 - `node scripts/visual-diff.mjs --self-test`：PASS。
 - 未执行真机 GPU/浏览器截图重采：本轮未伪造新基线；旧基线需在有浏览器环境用 `capture`/`visual:diff --capture` 重出。

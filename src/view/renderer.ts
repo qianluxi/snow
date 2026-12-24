@@ -258,6 +258,33 @@ const TRAIL_MAX_STEP = 6;
 /** 滑痕实例池容量：由 MAX_SPEED / 间距 / 寿命 / 双板数推导（专家意见2 P1）。 */
 export const TRAIL_CAPACITY = trailCapacityFor(MAX_SPEED, TRAIL_SPACING, TRAIL_LIFETIME, TRAIL_SKI_COUNT);
 
+/** 雪道旗门/边桩（参考竞速旗门提示）：沿程旗杆与旗面规格，纯渲染不参与碰撞。 */
+export const TRAIL_MARKER_START_Z = 20;
+export const TRAIL_MARKER_END_Z = 820;
+export const TRAIL_MARKER_SPACING = 40;
+export const TRAIL_MARKER_ALTERNATE = 80;
+export interface TrailMarkerSpec {
+  x: number;
+  y: number;
+  z: number;
+  side: -1 | 1;
+  /** 红/蓝交替分段，便于从远处辨识滑行道。 */
+  red: boolean;
+}
+/** 纯函数：雪道两侧旗杆/旗面的世界坐标（贴地 heightAt，左右对称，红蓝分段交替）。 */
+export function trailMarkerSpecs(): TrailMarkerSpec[] {
+  const specs: TrailMarkerSpec[] = [];
+  for (let z = TRAIL_MARKER_START_Z; z <= TRAIL_MARKER_END_Z; z += TRAIL_MARKER_SPACING) {
+    const hw = corridorHalfWidth(z);
+    const red = Math.floor(z / TRAIL_MARKER_ALTERNATE) % 2 === 0;
+    for (const side of [-1, 1] as const) {
+      const x = side * hw;
+      specs.push({ x, y: heightAt(x, z), z, side, red });
+    }
+  }
+  return specs;
+}
+
 const SPRAY_CAPACITY = 256;
 const SPRAY_GRAVITY = 6;
 
@@ -4839,30 +4866,47 @@ export class Renderer {
   }
 
   private addTrailMarkers(): void {
+    const specs = trailMarkerSpecs();
+    if (specs.length === 0) return;
     const poleGeo = new THREE.BoxGeometry(0.16, 2.2, 0.16);
     const flagGeo = new THREE.BoxGeometry(0.72, 0.42, 0.07);
-    const poleMats = [
-      new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.markerRed), roughness: 0.7, flatShading: true }),
-      new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.markerBlue), roughness: 0.7, flatShading: true }),
-    ];
-    const flagMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.markerFlag), roughness: 0.65, flatShading: true });
-    for (let z = 20; z <= 820; z += 40) {
-      const hw = corridorHalfWidth(z);
-      const segmentMat = poleMats[Math.floor(z / 80) % 2];
-      for (const side of [-1, 1]) {
-        const x = side * hw;
-        const y = heightAt(x, z);
-        const pole = new THREE.Mesh(poleGeo, segmentMat);
-        pole.position.set(x, y + 1.1, z);
-        pole.castShadow = this.profile.shadows;
-        this.scene.add(pole);
-        const flag = new THREE.Mesh(flagGeo, flagMat);
-        flag.position.set(x - side * 0.38, y + 2.0, z);
-        flag.rotation.y = side * 0.35;
-        flag.castShadow = this.profile.shadows;
-        this.scene.add(flag);
-      }
-    }
+    // 实例化旗杆/旗面：整条雪道 84 个标记由 2 次 draw call 完成（原 84 个独立 Mesh），
+    // 旗杆用 instanceColor 保持红蓝分段交替，旗面统一雪白。
+    const poleMat = new THREE.MeshStandardMaterial({ color: new THREE.Color("#ffffff"), roughness: 0.7, flatShading: true });
+    const flagMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(STYLE.markerFlag),
+      roughness: 0.65,
+      flatShading: true,
+    });
+    const poles = new THREE.InstancedMesh(poleGeo, poleMat, specs.length);
+    poles.name = "course-poles";
+    const flags = new THREE.InstancedMesh(flagGeo, flagMat, specs.length);
+    flags.name = "course-flags";
+    const dummy = new THREE.Object3D();
+    const poleRed = new THREE.Color(STYLE.markerRed);
+    const poleBlue = new THREE.Color(STYLE.markerBlue);
+    const color = new THREE.Color();
+    specs.forEach((spec, index) => {
+      dummy.position.set(spec.x, spec.y + 1.1, spec.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      poles.setMatrixAt(index, dummy.matrix);
+      color.copy(spec.red ? poleRed : poleBlue);
+      poles.setColorAt(index, color);
+      dummy.position.set(spec.x - spec.side * 0.38, spec.y + 2.0, spec.z);
+      dummy.rotation.set(0, spec.side * 0.35, 0);
+      dummy.updateMatrix();
+      flags.setMatrixAt(index, dummy.matrix);
+    });
+    poles.instanceMatrix.needsUpdate = true;
+    flags.instanceMatrix.needsUpdate = true;
+    if (poles.instanceColor) poles.instanceColor.needsUpdate = true;
+    poles.castShadow = this.profile.shadows;
+    flags.castShadow = this.profile.shadows;
+    poles.receiveShadow = this.profile.shadows;
+    flags.receiveShadow = this.profile.shadows;
+    this.scene.add(poles, flags);
   }
 
   private addTrees(world: World): void {
