@@ -3242,6 +3242,27 @@ export function snowParticleTint(snowTintHex: string, sunColorHex: string, cloud
   return mixHexColor(snowBase, sunColorHex, warmMix);
 }
 
+export interface TrailWeatherPalette {
+  /** 压雪雪槽阴影色（用于刚刻出的滑痕）。 */
+  track: string;
+  /** 滑痕淡出后的雪面色（用于寿命末尾融入雪面）。 */
+  snow: string;
+}
+
+/**
+ * 纯函数：滑痕随天气雪面色调变化（sRGB hex）。
+ * 滑痕使用无光照 MeshBasicMaterial 实例色，不会自动响应场景灯光/雪面天气染色，
+ * 因此需显式乘当前 snowTint；白天（#ffffff）保持原始雪痕色，黄昏/暴雪随雪面统一偏色；
+ * 非法/非字符串输入回退白天色，避免滑痕与周围雪面脱节。
+ */
+export function trailWeatherPalette(snowTintHex: string): TrailWeatherPalette {
+  const tint = typeof snowTintHex === "string" ? snowTintHex : "#ffffff";
+  return {
+    track: snowCapTintHex(STYLE.snowTrack, tint),
+    snow: snowCapTintHex(STYLE.terrainSnowLight, tint),
+  };
+}
+
 function cloneWeather(tokens: WeatherTokens): WeatherTokens {
   return { ...tokens };
 }
@@ -4242,6 +4263,9 @@ export class Renderer {
     const particleColor = snowParticleTint(tokens.snowTint, tokens.sunColor, tokens.cloudCover);
     this.snowMaterial.uniforms.uColor.value.set(particleColor);
     this.sprayMaterial.uniforms.uColor.value.set(particleColor);
+    const trailPalette = trailWeatherPalette(tokens.snowTint);
+    this.trailTrackColor.set(trailPalette.track);
+    this.trailSnowColor.set(trailPalette.snow);
   }
 
   private updateWeather(dt: number): void {

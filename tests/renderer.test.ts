@@ -109,6 +109,7 @@ import {
   skiTipLayout,
   snowCapTintHex,
   snowParticleTint,
+  trailWeatherPalette,
   skyCloudCoverage,
   skyCloudThreshold,
   skyGradientMix,
@@ -535,6 +536,21 @@ test("雪粒/喷雪天气接入：渲染材质 uColor 在 applyWeather 中同步
   assert.ok(source.includes("snowParticleTint(tokens.snowTint, tokens.sunColor, tokens.cloudCover)"));
   assert.ok(source.includes("this.snowMaterial.uniforms.uColor.value.set(particleColor)"));
   assert.ok(source.includes("this.sprayMaterial.uniforms.uColor.value.set(particleColor)"));
+  // 滑痕为无光照 MeshBasicMaterial 实例色：必须随 snowTint 更新，否则黄昏/暴雪雪痕与雪面脱节。
+  assert.ok(source.includes("trailWeatherPalette(tokens.snowTint)"));
+  assert.ok(source.includes("this.trailTrackColor.set(trailPalette.track)"));
+  assert.ok(source.includes("this.trailSnowColor.set(trailPalette.snow)"));
+  const dayTrail = trailWeatherPalette("#ffffff");
+  assert.equal(dayTrail.track, STYLE.snowTrack.toLowerCase(), "白天滑痕保持原始雪槽色");
+  assert.equal(dayTrail.snow, STYLE.terrainSnowLight.toLowerCase(), "白天滑痕保持原始雪面色");
+  const duskTrail = trailWeatherPalette("#ffe0c7");
+  const ratio = (value: string): number =>
+    Number.parseInt(value.slice(1, 3), 16) / Math.max(1, Number.parseInt(value.slice(5, 7), 16));
+  assert.ok(ratio(duskTrail.track) > ratio(dayTrail.track), "黄昏雪槽应相对更暖（蓝通道占比下降）");
+  const duskSnow = [1, 3, 5].map((i) => Number.parseInt(duskTrail.snow.slice(i, i + 2), 16));
+  assert.ok(duskSnow[0] > duskSnow[1] && duskSnow[1] > duskSnow[2], `黄昏雪痕淡出应偏暖：${duskTrail.snow}`);
+  assert.deepEqual(trailWeatherPalette("bad"), dayTrail, "非法雪面色应回落白天色");
+  assert.deepEqual(trailWeatherPalette(undefined as unknown as string), dayTrail, "非字符串输入安全回落");
   // 线性→sRGB 输出链：uColor 经 THREE.Color 线性化后必须走 tone mapping + sRGB 编码，否则黄昏暖色粒子偏暗偏橙。
   for (const [name, shader] of [
     ["snow", SNOW_FRAGMENT_SHADER],
