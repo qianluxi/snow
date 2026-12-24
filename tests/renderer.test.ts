@@ -8,6 +8,12 @@ import {
   NEAR_TREE_DISTANCE,
   RAMP_LENGTH,
   RAMP_LIP_SCALE,
+  RAMP_NET_END_PADDING,
+  RAMP_NET_PANEL_HEIGHT,
+  RAMP_NET_POST_HEIGHT,
+  RAMP_NET_SECTIONS,
+  RAMP_NET_SIDE_OFFSET,
+  RAMP_NET_START_RATIO,
   RAMP_RIM_HEIGHT,
   RAMP_RIM_WIDTH,
   RAMP_ROWS,
@@ -73,6 +79,7 @@ import {
   polePlantSide,
   poseTargets,
   rampProfileHeight,
+  rampSafetyNetLayout,
   rampSurfaceData,
   resolveWeatherTokens,
   ridgeAerialPerspective,
@@ -864,6 +871,55 @@ test("跳台几何：雪面顶面 + 两侧积雪切面 + 边缘雪脊轮廓，�
     assert.equal(ramp.radius, 4.4, "触发半径不变");
     assert.ok(ramp.kick >= 2.8 && ramp.kick <= 3.6);
   }
+});
+
+test("跳台安全网布局：覆盖唇口落地缓冲、左右对称、位于滑行面外侧（参考雪公园设施）", () => {
+  const layout = rampSafetyNetLayout();
+  assert.equal(layout.posts.length, 2 * (RAMP_NET_SECTIONS + 1), "每侧应有 N+1 根立柱");
+  assert.equal(layout.panels.length, 2 * RAMP_NET_SECTIONS, "每侧应有 N 段网面");
+  assert.ok(RAMP_NET_SIDE_OFFSET > 0 && RAMP_NET_POST_HEIGHT > RAMP_NET_PANEL_HEIGHT);
+  assert.ok(RAMP_NET_PANEL_HEIGHT >= 0.8 && RAMP_NET_PANEL_HEIGHT <= 1.4, "网面高度应到腰胸之间");
+
+  const expectedX = RAMP_WIDTH / 2 + RAMP_NET_SIDE_OFFSET;
+  const spanStart = -RAMP_LENGTH * RAMP_NET_START_RATIO;
+  const spanEnd = RAMP_LENGTH / 2 + RAMP_NET_END_PADDING;
+  for (const side of [-1, 1] as const) {
+    const posts = layout.posts.filter((post) => post.side === side).sort((a, b) => a.z - b.z);
+    assert.equal(posts.length, RAMP_NET_SECTIONS + 1);
+    for (const post of posts) {
+      assert.ok(Math.abs(post.x - side * expectedX) < 1e-12, "立柱应在跳台两侧之外，不侵入滑行面");
+      assert.equal(post.height, RAMP_NET_POST_HEIGHT);
+      assert.ok(post.width > 0 && post.width < RAMP_NET_POST_HEIGHT, "立柱截面应细于高度");
+    }
+    assert.ok(Math.abs(posts[0].z - spanStart) < 1e-9, "安全网应从跳台后半段开始");
+    assert.ok(Math.abs(posts[posts.length - 1].z - spanEnd) < 1e-9, "安全网应延伸到唇口外落地缓冲");
+    assert.ok(posts[posts.length - 1].z > RAMP_LENGTH / 2, "安全网应越过唇口覆盖落地");
+    const panels = layout.panels.filter((panel) => panel.side === side).sort((a, b) => a.z - b.z);
+    assert.equal(panels.length, RAMP_NET_SECTIONS);
+    for (let i = 0; i < panels.length; i++) {
+      assert.equal(panels[i].height, RAMP_NET_PANEL_HEIGHT);
+      assert.ok(Math.abs(panels[i].x - side * expectedX) < 1e-12);
+      assert.ok(Math.abs(panels[i].z - (posts[i].z + posts[i + 1].z) / 2) < 1e-9, "网面居中于相邻立柱之间");
+      assert.ok(Math.abs(panels[i].width - (spanEnd - spanStart) / RAMP_NET_SECTIONS) < 1e-9, "网面横向跨度应衔接");
+    }
+  }
+  // 左右镜像对称且确定。
+  assert.deepEqual(layout, rampSafetyNetLayout());
+  for (const panel of layout.panels) {
+    const mirror = layout.panels.find((entry) => entry.side === -panel.side && entry.z === panel.z);
+    assert.ok(mirror && Math.abs(mirror.x + panel.x) < 1e-12, "左右安全网应镜像对称");
+  }
+  // 非法参数回退默认布局，避免 NaN 扩散。
+  assert.deepEqual(rampSafetyNetLayout(Number.NaN, -1, 0), layout);
+  const custom = rampSafetyNetLayout(6, 10, 2);
+  assert.equal(custom.posts.length, 6);
+  assert.equal(custom.panels.length, 4);
+  // 渲染接入使用共享 InstancedMesh（避免每个立柱/网面单独 draw call）。
+  const source = readFileSync(new URL("../src/view/renderer.ts", import.meta.url), "utf8");
+  assert.ok(source.includes('postMesh.name = "ramp-safety-posts"'));
+  assert.ok(source.includes('netMesh.name = "ramp-safety-nets"'));
+  assert.ok(source.includes("new THREE.InstancedMesh(postGeo, postMat"));
+  assert.ok(source.includes("new THREE.InstancedMesh(netGeo, netMat"));
 });
 
 test("山体着色参数：雪线、噪声裸岩、受光与分层对比度可测（专家意见2 三-1 第2轮）", () => {

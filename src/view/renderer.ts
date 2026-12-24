@@ -2353,6 +2353,71 @@ export const RAMP_SKIRT = 0.4;
 /** 唇口高度 = kick × 该系数（kick 2.8–3.6 → 约 1.2–1.5 m）。 */
 export const RAMP_LIP_SCALE = 0.42;
 
+/** 跳台两侧安全网（参考雪公园跳台周边设施，纯渲染不参与碰撞）。 */
+export const RAMP_NET_SIDE_OFFSET = 0.95;
+export const RAMP_NET_SECTIONS = 3;
+export const RAMP_NET_POST_HEIGHT = 1.45;
+export const RAMP_NET_POST_SIZE = 0.09;
+export const RAMP_NET_PANEL_HEIGHT = 1.0;
+export const RAMP_NET_START_RATIO = 0.18;
+export const RAMP_NET_END_PADDING = 3.4;
+
+export interface RampNetMember {
+  side: -1 | 1;
+  /** 相对跳台中心的本地 x/z（m）；width 对网面为沿 z 的跨度，height 为高度。 */
+  x: number;
+  z: number;
+  width: number;
+  height: number;
+}
+
+export interface RampSafetyNetLayout {
+  posts: RampNetMember[];
+  panels: RampNetMember[];
+}
+
+/**
+ * 纯函数：跳台两侧安全网布局（本地坐标，相对跳台中心）。
+ * 覆盖跳台后半段与唇口外落地缓冲区；每侧 N+1 根立柱与 N 段网面，左右对称；
+ * 非法尺寸/段数回退默认配置，非有限输入不产生 NaN。
+ */
+export function rampSafetyNetLayout(
+  width = RAMP_WIDTH,
+  length = RAMP_LENGTH,
+  sections = RAMP_NET_SECTIONS,
+): RampSafetyNetLayout {
+  const w = Number.isFinite(width) && width > 0 ? width : RAMP_WIDTH;
+  const l = Number.isFinite(length) && length > 0 ? length : RAMP_LENGTH;
+  const n = Number.isFinite(sections) && sections >= 1 ? Math.floor(sections) : RAMP_NET_SECTIONS;
+  const start = -l * RAMP_NET_START_RATIO;
+  const end = l * 0.5 + RAMP_NET_END_PADDING;
+  const span = end - start;
+  const posts: RampNetMember[] = [];
+  const panels: RampNetMember[] = [];
+  for (const side of [-1, 1] as const) {
+    const x = side * (w / 2 + RAMP_NET_SIDE_OFFSET);
+    for (let i = 0; i <= n; i++) {
+      posts.push({
+        side,
+        x,
+        z: start + (span * i) / n,
+        width: RAMP_NET_POST_SIZE,
+        height: RAMP_NET_POST_HEIGHT,
+      });
+      if (i < n) {
+        panels.push({
+          side,
+          x,
+          z: start + (span * (i + 0.5)) / n,
+          width: span / n,
+          height: RAMP_NET_PANEL_HEIGHT,
+        });
+      }
+    }
+  }
+  return { posts, panels };
+}
+
 /**
  * 纯函数：跳台顶面高度（米，相对地面），t∈[0,1] 沿滑行方向（0=起点，1=起跳唇口）。
  * 专家意见2 三-3：前段平缓雪面过渡、中段弧形抬升、尾段自然上翘；
@@ -5021,6 +5086,64 @@ export class Renderer {
       group.position.set(ramp.x, ramp.y, ramp.z);
       this.applyShadowFlags(group);
       this.scene.add(group);
+    }
+
+    // 安全网：所有跳台共用两套 InstancedMesh（立柱/网面），避免每个立柱单独 draw call；贴地采样 heightAt。
+    const netLayout = rampSafetyNetLayout();
+    if (world.ramps.length > 0 && netLayout.posts.length > 0 && netLayout.panels.length > 0) {
+      const postGeo = new THREE.BoxGeometry(RAMP_NET_POST_SIZE, RAMP_NET_POST_HEIGHT, RAMP_NET_POST_SIZE);
+      const postMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(STYLE.markerFlag),
+        roughness: 0.6,
+        flatShading: true,
+      });
+      const netGeo = new THREE.PlaneGeometry(1, 1);
+      const netMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(STYLE.markerRed),
+        roughness: 0.86,
+        flatShading: true,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const postMesh = new THREE.InstancedMesh(postGeo, postMat, world.ramps.length * netLayout.posts.length);
+      postMesh.name = "ramp-safety-posts";
+      const netMesh = new THREE.InstancedMesh(netGeo, netMat, world.ramps.length * netLayout.panels.length);
+      netMesh.name = "ramp-safety-nets";
+      netMesh.renderOrder = 1;
+      const dummy = new THREE.Object3D();
+      let postIndex = 0;
+      let panelIndex = 0;
+      for (const ramp of world.ramps) {
+        for (const post of netLayout.posts) {
+          const wx = ramp.x + post.x;
+          const wz = ramp.z + post.z;
+          dummy.position.set(wx, heightAt(wx, wz) + post.height / 2 + 0.05, wz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          postMesh.setMatrixAt(postIndex, dummy.matrix);
+          postIndex += 1;
+        }
+        for (const panel of netLayout.panels) {
+          const wx = ramp.x + panel.x;
+          const wz = ramp.z + panel.z;
+          dummy.position.set(wx, heightAt(wx, wz) + panel.height / 2 + 0.08, wz);
+          dummy.rotation.set(0, Math.PI / 2, 0);
+          dummy.scale.set(panel.width, panel.height, 1);
+          dummy.updateMatrix();
+          netMesh.setMatrixAt(panelIndex, dummy.matrix);
+          panelIndex += 1;
+        }
+      }
+      postMesh.instanceMatrix.needsUpdate = true;
+      netMesh.instanceMatrix.needsUpdate = true;
+      postMesh.castShadow = this.profile.shadows;
+      postMesh.receiveShadow = this.profile.shadows;
+      netMesh.castShadow = false;
+      netMesh.receiveShadow = false;
+      this.scene.add(postMesh, netMesh);
     }
   }
 
