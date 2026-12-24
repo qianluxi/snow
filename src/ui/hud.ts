@@ -118,6 +118,16 @@ export class Hud {
   private lastProgressPercent = Number.NaN;
   private lastProgressRounded = Number.NaN;
   private lastRampKey = "";
+  private lastDistanceM = Number.NaN;
+  private lastDropM = Number.NaN;
+  private lastTimeTenths = Number.NaN;
+  private lastScore = Number.NaN;
+  private lastAirTenths = Number.NaN;
+  private lastSeed = Number.NaN;
+  private lastBestTime: number | null | undefined = undefined;
+  private lastBestScore = Number.NaN;
+  private lastEdgeMeter = Number.NaN;
+  private lastWeightMeter = Number.NaN;
 
   constructor(root: HTMLElement) {
     root.innerHTML = `
@@ -280,18 +290,50 @@ export class Hud {
         }
       }
     }
-    this.distanceEl.textContent = `${Math.max(0, state.z - START_Z).toFixed(0)} m`;
-    this.dropEl.textContent = `${Math.max(0, state.y < 0 ? -state.y : 0).toFixed(0)} m`;
-    this.timeEl.textContent = formatTime(state.time);
-    this.scoreEl.textContent = String(state.jumpScore);
-    this.airEl.textContent = `${state.airTime.toFixed(1)} s`;
-    this.seedEl.textContent = String(info.seed);
-    this.setMeter(this.edgeFill, state.edge, this.edgeValueEl);
-    this.setMeter(this.weightFill, state.weight, this.weightValueEl);
+    const distanceM = Math.max(0, Math.round(state.z - START_Z));
+    if (distanceM !== this.lastDistanceM) {
+      this.lastDistanceM = distanceM;
+      this.distanceEl.textContent = `${distanceM} m`;
+    }
+    const dropM = Math.max(0, Math.round(state.y < 0 ? -state.y : 0));
+    if (dropM !== this.lastDropM) {
+      this.lastDropM = dropM;
+      this.dropEl.textContent = `${dropM} m`;
+    }
+    const timeTenths = Math.floor((Number.isFinite(state.time) ? Math.max(0, state.time) : 0) * 10);
+    if (timeTenths !== this.lastTimeTenths) {
+      this.lastTimeTenths = timeTenths;
+      this.timeEl.textContent = formatTime(timeTenths / 10);
+    }
+    if (state.jumpScore !== this.lastScore) {
+      this.lastScore = state.jumpScore;
+      this.scoreEl.textContent = String(state.jumpScore);
+    }
+    const airTenths = Math.round((Number.isFinite(state.airTime) ? Math.max(0, state.airTime) : 0) * 10);
+    if (airTenths !== this.lastAirTenths) {
+      this.lastAirTenths = airTenths;
+      this.airEl.textContent = `${(airTenths / 10).toFixed(1)} s`;
+    }
+    if (info.seed !== this.lastSeed) {
+      this.lastSeed = info.seed;
+      this.seedEl.textContent = String(info.seed);
+    }
+    if (state.edge !== this.lastEdgeMeter) {
+      this.lastEdgeMeter = state.edge;
+      this.setMeter(this.edgeFill, state.edge, this.edgeValueEl);
+    }
+    if (state.weight !== this.lastWeightMeter) {
+      this.lastWeightMeter = state.weight;
+      this.setMeter(this.weightFill, state.weight, this.weightValueEl);
+    }
 
-    const bestTime = info.save.bestTime === null ? "--:--.-" : formatTime(info.save.bestTime);
-    const bestText = `规则 v${RULESET_VERSION} · 最佳 ${bestTime} · ${info.save.bestScore} 分`;
-    if (this.bankEl.textContent !== bestText) this.bankEl.textContent = bestText;
+    if (!Object.is(info.save.bestTime, this.lastBestTime) || info.save.bestScore !== this.lastBestScore) {
+      this.lastBestTime = info.save.bestTime;
+      this.lastBestScore = info.save.bestScore;
+      const bestTime = info.save.bestTime === null ? "--:--.-" : formatTime(info.save.bestTime);
+      const bestText = `规则 v${RULESET_VERSION} · 最佳 ${bestTime} · ${info.save.bestScore} 分`;
+      this.bankEl.textContent = bestText;
+    }
 
     const legacy = info.legacy ?? null;
     const legacyVisible = legacy !== null;

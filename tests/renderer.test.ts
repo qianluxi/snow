@@ -1973,6 +1973,24 @@ test("HUD 速度仪表与赛道进度：按限速/终点换算并夹取", () => 
   assert.deepEqual(rampProgressTicks([]), []);
   assert.ok(hudSource.includes("rampKey !== this.lastRampKey"), "刻度应按赛道配置变化缓存重建，避免每帧写 DOM");
   assert.ok(hudSource.includes('tick.className = "hud-progress-tick"'));
+  // 其余 HUD 文本/仪表同样按数值缓存更新，避免直道/匀速时每帧写 DOM 或格式化字符串。
+  for (const key of [
+    "lastDistanceM",
+    "lastDropM",
+    "lastTimeTenths",
+    "lastScore",
+    "lastAirTenths",
+    "lastSeed",
+    "lastBestTime",
+    "lastEdgeMeter",
+    "lastWeightMeter",
+  ]) {
+    assert.ok(hudSource.includes(key), `HUD 应有 ${key} 更新缓存`);
+  }
+  assert.ok(hudSource.includes("if (info.seed !== this.lastSeed)"));
+  assert.ok(hudSource.includes("if (timeTenths !== this.lastTimeTenths)"));
+  assert.ok(hudSource.includes("if (state.edge !== this.lastEdgeMeter)"));
+  assert.ok(hudSource.includes("!Object.is(info.save.bestTime, this.lastBestTime)"));
 });
 
 test("落地雪爆参数：随滞空与落地速度增强并向安全边界夹取", () => {
