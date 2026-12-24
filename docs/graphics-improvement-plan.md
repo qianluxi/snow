@@ -540,6 +540,9 @@
 - `65fd7c9` feat(art): mark kicker/flag positions on HUD course progress (review round 14)
 - `3149c89` perf(art): cache HUD text, timer and meter updates by value (review round 15)
 - `46e604b` perf(art): reuse scratch colors in weather transition lerp (review round 16)
+- `6f55124` perf(art): short-circuit HUD ramp tick rebuild by ramps reference (review round 17)
+- `76427ec` feat(art): add warm high-speed state to HUD speed gauge (review round 18)
+- `2f2420e` fix(art): clear HUD ramp ticks when course ramps become empty (review round 19)
 
 ### 11.3 三轮审查记录
 
@@ -560,6 +563,9 @@
 - **轮 14（HUD 旗门/跳台提示参考对齐）**：参考 Ski Challenge HUD 的“赛道信息/旗门提示”，进度条只有百分比无法看出跳台位置；新增 `rampProgressTicks()` 纯函数并在 `Hud.update` 按 `world.ramps` 配置变化时重建 `.hud-progress-tick` 金色刻度（`main.ts` 传入 `ramps: world.ramps`），刻度重建带 `lastRampKey` 缓存避免每帧写 DOM；补纯函数过滤/范围/缓存断言（`65fd7c9`）。
 - **轮 15（HUD 其余字段静态性能）**：轮 6/14 只缓存速度/进度/刻度，距离/落差/时间/评分/滞空/种子/最佳成绩/换刃重心仪表仍每帧格式化并写 DOM；改为按数值缓存（`lastDistanceM`/`lastTimeTenths`/`lastEdgeMeter`/`Object.is(bestTime)` 等），未变化帧不写文本/样式，补静态断言（`3149c89`）。
 - **轮 16（天气过渡分配复核）**：`lerpWeather()` 在 1.5 s 过渡期间每帧为 9 个颜色字段新建 18 个 `THREE.Color`；抽出 `lerpWeatherHex()` 复用模块级 scratch Color，保持线性空间插值结果与旧 `Color.lerp` 逐值一致（端点/夹取/非有限回落断言），`lerpWeather` 内不再包含 `new THREE.Color`（`46e604b`）。
+- **轮 17（HUD 刻度帧分配）**：轮 14 的跳台刻度虽只在键变化时重建，但每帧仍执行 `ramps.map(...).join(",")` 分配临时数组/字符串；增加 `lastRampsRef` 引用短路，仅在 `ramps` 数组引用变化时才计算键，主循环同一 `world.ramps` 下零分配，补静态断言（`6f55124`）。
+- **轮 18（速度仪表参考状态）**：参考竞速 HUD 高速反馈，新增 `SPEED_GAUGE_HOT_PERCENT = 80` 与 `speedGaugeHot()`，速度达到满量程 80% 时给仪表填充切换暖色警示渐变（`hot` 类，布尔缓存只在跨阈值时切类）；补阈值上下/非有限/样式接入断言（`76427ec`）。
+- **轮 19（HUD 刻度边界回归）**：轮 17 的 `ramps && length > 0` 条件在 `ramps` 变为空时不会清除旧刻度，且 `undefined` 与 `null` 归一前可能每帧重算键；改为 `info.ramps ?? null` 引用比较，空列表也移除 `.hud-progress-tick`，补静态断言（`2f2420e`）。
 
 ### 11.4 验证命令（静态/命令行，无浏览器/GUI）
 
