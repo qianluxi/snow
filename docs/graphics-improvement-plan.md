@@ -527,6 +527,9 @@
 - `df844c5` art: add sun disc and pine forest ring to outdoor reflection scene
 - `d5d017d` art: add checkered finish banner and pole pennants
 - `5d96dcb` test: cover groomer corduroy, reflection forest, finish checker and HUD meters
+- `1d30ce6` art: tint snow and spray particles with weather backlight (round 4 review)
+- `5a3101b` art: add instanced ramp safety nets beside kickers (round 5 review)
+- `5749b43` perf(art): cache HUD gauge/progress values to avoid per-frame strings and style writes (round 6 review)
 
 ### 11.3 三轮审查记录
 
@@ -536,6 +539,7 @@
 
 - **轮 4（参考补充审查）**：重读参考分类发现“刻滑/逆光颗粒”与“黄昏雪山暖光”尚未落到雪粒/喷雪材质——`snowMaterial`/`sprayMaterial` 的 `uColor` 仍固定白色，黄昏时粒子与暖色天空脱节。新增 `snowParticleTint(snowTint, sunColor, cloudCover)`（雪白混当前雪面色，再按云量削弱太阳暖色），并在 `applyWeather` 中同步写入雪粒与喷雪 `uColor`；`applyWeather` 每帧只调用 `Color.set()`，不新建对象/纹理；补黄昏偏暖、暴雪回灰白、非有限输入与天气接入断言（`1d30ce6`）。
 - **轮 5（场景设施参考对齐）**：参考“跳台与雪场设施（安全网）”在现有跳台入口旗杆之外仍缺周边安全网。新增 `rampSafetyNetLayout()`（覆盖跳台后半段与唇口外 3.4 m 落地缓冲、左右镜像、位于滑行面外侧 0.95 m），在 `addRamps` 用两套共享 `InstancedMesh`（立柱/网面）实例化，避免逐立柱 draw call；纯渲染、不参与碰撞，补布局范围/镜像/非法输入回落与实例化接入断言（`5a3101b`）。
+- **轮 6（静态性能回归）**：复核 HUD 更新路径发现上一轮虽缓存了宽度字符串，但每帧仍构造 `toFixed` 字符串与 `String(speedKmh)`，且在数值未变时比较字符串；改为数值缓存（`lastSpeedKmh`/`lastGaugePercent`/`lastProgressPercent`/`lastProgressRounded`），仅在数值变化时格式化/写样式/写 `aria-valuenow`，补静态断言；同时确认安全网网格仅两套实例化、未新增逐帧分配，渲染循环与物理/存档/输入规则无意外改动（`5749b43`）。
 
 ### 11.4 验证命令（静态/命令行，无浏览器/GUI）
 
