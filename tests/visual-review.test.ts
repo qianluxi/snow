@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import {
   POSTFX_CONFIG,
@@ -16,6 +17,11 @@ import {
   DISTANT_RANGE,
   FINISH_BANNER_CHECKERS_X,
   FINISH_BANNER_CHECKERS_Y,
+  FINISH_BANNER_ANISOTROPY,
+  FINISH_LINE_CHECKERS,
+  FINISH_LINE_COLUMNS,
+  FINISH_LINE_DEPTH,
+  FINISH_LINE_LIFT,
   RIDGE_DETAIL_GLSL,
   TERRAIN_MACRO_SHADER_GLSL,
   distantGeometryMinNoiseWavelength,
@@ -23,6 +29,7 @@ import {
   finishBannerCheck,
   finishCameraFraming,
   finishGateSpec,
+  finishLineStripData,
   startCameraFraming,
 } from "../src/view/renderer.ts";
 import {
@@ -133,6 +140,32 @@ test("构图还原与远山：相机 pitch 与 golden 对齐，终点门低矮�
   assert.equal(finishBannerCheck(2, -1), finishBannerCheck(0.999999, 0), "越界输入应夹取到边界格");
   assert.equal(finishBannerCheck(0, 0, 0, -2), true, "非法行列数回退默认棋盘格");
   assert.equal(createFinishBannerTexture(), null, "无 document 环境应安全回退纯色（不依赖 DOM）");
+  assert.ok(FINISH_BANNER_ANISOTROPY >= 4, "终点横幅贴图应开启各向异性过滤保持透视棋格清晰");
+  // 终点雪面棋盘格线：分列贴合地形、抬高避免 z-fighting、UV 0→1、索引完整。
+  const groundAt = (x: number, _z: number): number => 10 + x * 0.03;
+  const lineData = finishLineStripData(gate, groundAt);
+  const lineCols = FINISH_LINE_COLUMNS;
+  assert.equal(lineData.positions.length, (lineCols + 1) * 2 * 3);
+  assert.equal(lineData.uvs.length, (lineCols + 1) * 2 * 2);
+  assert.equal(lineData.indices.length, lineCols * 6);
+  assert.ok(FINISH_LINE_CHECKERS >= 8 && FINISH_LINE_CHECKERS % 2 === 0, "终点线棋盘格数应为偶数");
+  assert.ok(FINISH_LINE_DEPTH > 0.3 && FINISH_LINE_DEPTH < 2 && FINISH_LINE_LIFT > 0 && FINISH_LINE_LIFT < 0.2);
+  for (let i = 0; i < lineData.positions.length; i += 3) {
+    const x = lineData.positions[i];
+    const y = lineData.positions[i + 1];
+    const z = lineData.positions[i + 2];
+    assert.ok(x >= -gate.halfSpan - 1e-6 && x <= gate.halfSpan + 1e-6, "终点线应覆盖门两侧");
+    assert.ok(Math.abs(z - gate.z) <= FINISH_LINE_DEPTH / 2 + 1e-6, "终点线应位于终点门中心前后");
+    assert.ok(Math.abs(y - (groundAt(x, z) + FINISH_LINE_LIFT)) < 1e-5, "终点线应贴合地形并统一抬高");
+  }
+  for (const index of lineData.indices) assert.ok(index < (lineCols + 1) * 2);
+  const lineSource = readFileSync(new URL("../src/view/renderer.ts", import.meta.url), "utf8");
+  assert.ok(lineSource.includes("finishLineStripData(spec, heightAt)"), "终点线应使用 heightAt 贴合地形");
+  assert.ok(lineSource.includes('finishLine.name = "finish-line"'), "终点线网格应有明确名称");
+  // 非法列数/深度回退默认，不产生 NaN。
+  const fallbackLine = finishLineStripData(gate, () => Number.NaN, 0, -1);
+  assert.equal(fallbackLine.indices.length, FINISH_LINE_COLUMNS * 6);
+  for (const value of fallbackLine.positions) assert.ok(Number.isFinite(value), "非法地面高度应按 0 回落");
 
   // 远山细分翻倍：301×65（基线 151×33），最细几何噪声波长仍 ≥4×网格间距；片元细节承担更细岩雪变化。
   assert.ok(DISTANT_RANGE.columns >= 301 && DISTANT_RANGE.rows >= 65);

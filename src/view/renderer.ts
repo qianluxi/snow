@@ -154,6 +154,70 @@ export function finishGateSpec(): FinishGateSpec {
     bannerTop: 2.8,
   };
 }
+
+/** 终点雪面棋盘格线：横向分段贴地、宽度/抬升量（避免与地形 z-fighting）。 */
+export const FINISH_LINE_DEPTH = 0.75;
+export const FINISH_LINE_LIFT = 0.045;
+export const FINISH_LINE_COLUMNS = 8;
+export const FINISH_LINE_CHECKERS = 16;
+/** 终点横幅/终点线贴图各向异性（横幅透视拉长时保持棋格清晰）。 */
+export const FINISH_BANNER_ANISOTROPY = 4;
+
+export interface FinishLineStripData {
+  positions: Float32Array;
+  uvs: Float32Array;
+  indices: Uint16Array;
+}
+
+/**
+ * 纯函数：终点雪面棋盘格线几何（只读 heightAt 采样，纯视觉，不参与碰撞）。
+ * 沿 x 分列贴合地形高度并统一抬高 FINISH_LINE_LIFT；z 跨度为终点门中心前后 depth/2；
+ * UV 沿 x 0→1、沿 z 0→1，供 16×1 棋盘格贴图使用；非法列数/深度回退默认。
+ */
+export function finishLineStripData(
+  spec: FinishGateSpec,
+  groundAt: (x: number, z: number) => number,
+  columns = FINISH_LINE_COLUMNS,
+  depth = FINISH_LINE_DEPTH,
+): FinishLineStripData {
+  const cols = Number.isFinite(columns) && columns >= 1 ? Math.floor(columns) : FINISH_LINE_COLUMNS;
+  const d = Number.isFinite(depth) && depth > 0 ? depth : FINISH_LINE_DEPTH;
+  const z0 = spec.z - d / 2;
+  const z1 = spec.z + d / 2;
+  const count = (cols + 1) * 2;
+  const positions = new Float32Array(count * 3);
+  const uvs = new Float32Array(count * 2);
+  let p = 0;
+  let uv = 0;
+  for (let row = 0; row < 2; row++) {
+    const z = row === 0 ? z0 : z1;
+    for (let col = 0; col <= cols; col++) {
+      const u = col / cols;
+      const x = -spec.halfSpan + u * spec.halfSpan * 2;
+      const ground = groundAt(x, z);
+      positions[p++] = x;
+      positions[p++] = (Number.isFinite(ground) ? ground : 0) + FINISH_LINE_LIFT;
+      positions[p++] = z;
+      uvs[uv++] = u;
+      uvs[uv++] = row;
+    }
+  }
+  const indices = new Uint16Array(cols * 6);
+  let i = 0;
+  for (let col = 0; col < cols; col++) {
+    const a = col;
+    const b = col + 1;
+    const dRow = cols + 1 + col;
+    const e = dRow + 1;
+    indices[i++] = a;
+    indices[i++] = dRow;
+    indices[i++] = b;
+    indices[i++] = b;
+    indices[i++] = dRow;
+    indices[i++] = e;
+  }
+  return { positions, uvs, indices };
+}
 const UP = new THREE.Vector3(0, 1, 0);
 const SNOW_RNG_SEED = 0xc0ffee;
 const SPRAY_RNG_SEED = 0x5eed5;
@@ -1979,9 +2043,10 @@ export function createFinishBannerTexture(
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
+  tex.generateMipmaps = true;
+  tex.anisotropy = FINISH_BANNER_ANISOTROPY;
   return tex;
 }
 
@@ -5041,6 +5106,26 @@ export class Renderer {
       trim.position.set(0, groundCenter + y, spec.z);
       group.add(trim);
     }
+    // 终点雪面棋盘格线：按高度场分列贴合地形，让低角度终点机位也有清晰终点标记。
+    const lineData = finishLineStripData(spec, heightAt);
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute("position", new THREE.BufferAttribute(lineData.positions, 3));
+    lineGeo.setAttribute("uv", new THREE.BufferAttribute(lineData.uvs, 2));
+    lineGeo.setIndex(new THREE.BufferAttribute(lineData.indices, 1));
+    lineGeo.computeVertexNormals();
+    const lineTexture = createFinishBannerTexture(FINISH_LINE_CHECKERS, 1);
+    const lineMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(lineTexture ? "#ffffff" : STYLE.markerFlag),
+      map: lineTexture ?? undefined,
+      roughness: 0.82,
+      metalness: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    const finishLine = new THREE.Mesh(lineGeo, lineMat);
+    finishLine.name = "finish-line";
+    finishLine.receiveShadow = this.profile.shadows;
+    group.add(finishLine);
     this.finishSceneryRoot.add(group);
   }
 
