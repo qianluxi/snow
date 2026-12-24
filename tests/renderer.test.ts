@@ -1985,6 +1985,7 @@ test("HUD 速度仪表与赛道进度：按限速/终点换算并夹取", () => 
   assert.deepEqual(rampProgressTicks(null), []);
   assert.deepEqual(rampProgressTicks([]), []);
   assert.ok(hudSource.includes("rampKey !== this.lastRampKey"), "刻度应按赛道配置变化缓存重建，避免每帧写 DOM");
+  assert.ok(hudSource.includes("info.ramps !== this.lastRampsRef"), "同一 ramps 引用应短路，避免每帧 map/join 分配");
   assert.ok(hudSource.includes('tick.className = "hud-progress-tick"'));
   // 其余 HUD 文本/仪表同样按数值缓存更新，避免直道/匀速时每帧写 DOM 或格式化字符串。
   for (const key of [

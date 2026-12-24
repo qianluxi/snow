@@ -118,6 +118,7 @@ export class Hud {
   private lastProgressPercent = Number.NaN;
   private lastProgressRounded = Number.NaN;
   private lastRampKey = "";
+  private lastRampsRef: readonly { z: number }[] | null = null;
   private lastDistanceM = Number.NaN;
   private lastDropM = Number.NaN;
   private lastTimeTenths = Number.NaN;
@@ -273,8 +274,10 @@ export class Hud {
       this.lastProgressRounded = progressRounded;
       this.progressLabelEl.textContent = `${progressRounded}%`;
     }
-    // 跳台/旗门刻度只在赛道配置变化时重建，避免每帧创建 DOM。
-    if (info.ramps && info.ramps.length > 0) {
+    // 跳台/旗门刻度只在赛道配置变化时重建：主循环传入同一 world.ramps 引用，
+    // 先按引用短路，避免每帧 map/join 生成临时数组与字符串。
+    if (info.ramps && info.ramps.length > 0 && info.ramps !== this.lastRampsRef) {
+      this.lastRampsRef = info.ramps;
       const rampKey = info.ramps.map((ramp) => Math.round(ramp.z)).join(",");
       if (rampKey !== this.lastRampKey) {
         this.lastRampKey = rampKey;
