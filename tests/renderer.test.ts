@@ -25,6 +25,7 @@ import {
   SKI_TIP_Z,
   SKY_FRAGMENT_SHADER,
   SKY_VERTEX_SHADER,
+  SNOW_FRAGMENT_SHADER,
   SPRAY_FRAGMENT_SHADER,
   TERRAIN_GROOMED_BAND_FREQ,
   TERRAIN_HEIGHT_OCTAVES,
@@ -531,6 +532,20 @@ test("雪粒/喷雪天气接入：渲染材质 uColor 在 applyWeather 中同步
   assert.ok(source.includes("snowParticleTint(tokens.snowTint, tokens.sunColor, tokens.cloudCover)"));
   assert.ok(source.includes("this.snowMaterial.uniforms.uColor.value.set(particleColor)"));
   assert.ok(source.includes("this.sprayMaterial.uniforms.uColor.value.set(particleColor)"));
+  // 线性→sRGB 输出链：uColor 经 THREE.Color 线性化后必须走 tone mapping + sRGB 编码，否则黄昏暖色粒子偏暗偏橙。
+  for (const [name, shader] of [
+    ["snow", SNOW_FRAGMENT_SHADER],
+    ["spray", SPRAY_FRAGMENT_SHADER],
+  ] as const) {
+    assert.match(shader, /gl_FragColor\s*=\s*vec4\(uColor,\s*(?:outAlpha|alpha)\);/, `${name} 应输出粒子 RGBA`);
+    assert.ok(shader.includes("#include <tonemapping_fragment>"), `${name} 应包含色调映射`);
+    assert.ok(shader.includes("#include <colorspace_fragment>"), `${name} 应包含输出色彩空间转换`);
+    assert.ok(
+      shader.indexOf("#include <tonemapping_fragment>") < shader.indexOf("#include <colorspace_fragment>"),
+      `${name} 应先 tone mapping 再 sRGB 编码`,
+    );
+  }
+  assert.ok(source.includes("fragmentShader: SNOW_FRAGMENT_SHADER"), "雪粒材质应使用导出的片元着色器常量");
 });
 
 test("粗糙度 FBM：同种子确定、不同种子有差异且保持 0.78–0.96 范围", () => {

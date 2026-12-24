@@ -377,6 +377,40 @@ export const SPRAY_FRAGMENT_SHADER = `
     float alpha = (1.0 - smoothstep(0.08, 0.5, length(pc))) * vOpacity;
     if (alpha < 0.01) discard;
     gl_FragColor = vec4(uColor, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+/**
+ * 雪粒片元着色器：圆点/近景拉长细线两种形态，透明度按每粒不透明度与天气可见比例衰减。
+ * 颜色 uniform 经 THREE.Color 转入线性空间，输出必须走与场景一致的色调映射/sRGB 编码，
+ * 否则黄昏暖色雪粒会被直接按线性值显示而偏暗、偏橙。
+ */
+export const SNOW_FRAGMENT_SHADER = `
+  uniform vec3 uColor;
+  uniform float uOpacity;
+  varying float vOpacity;
+  varying float vStreak;
+  varying float vAngle;
+  void main() {
+    vec2 pc = gl_PointCoord - 0.5;
+    float alpha;
+    if (vStreak > 0.5) {
+      float ca = cos(vAngle);
+      float sa = sin(vAngle);
+      vec2 q = vec2(pc.x * ca + pc.y * sa, -pc.x * sa + pc.y * ca);
+      float thin = 1.0 - smoothstep(0.04, 0.16, abs(q.x));
+      float ends = 1.0 - smoothstep(0.28, 0.5, abs(q.y));
+      alpha = thin * ends;
+    } else {
+      alpha = 1.0 - smoothstep(0.18, 0.5, length(pc));
+    }
+    float outAlpha = alpha * vOpacity * uOpacity;
+    if (outAlpha < 0.01) discard;
+    gl_FragColor = vec4(uColor, outAlpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -3852,30 +3886,7 @@ export class Renderer {
           gl_PointSize = uSize * aSize * stretch * (uScale / max(1.0, -mv.z)) * visible;
         }
       `,
-      fragmentShader: `
-        uniform vec3 uColor;
-        uniform float uOpacity;
-        varying float vOpacity;
-        varying float vStreak;
-        varying float vAngle;
-        void main() {
-          vec2 pc = gl_PointCoord - 0.5;
-          float alpha;
-          if (vStreak > 0.5) {
-            float ca = cos(vAngle);
-            float sa = sin(vAngle);
-            vec2 q = vec2(pc.x * ca + pc.y * sa, -pc.x * sa + pc.y * ca);
-            float thin = 1.0 - smoothstep(0.04, 0.16, abs(q.x));
-            float ends = 1.0 - smoothstep(0.28, 0.5, abs(q.y));
-            alpha = thin * ends;
-          } else {
-            alpha = 1.0 - smoothstep(0.18, 0.5, length(pc));
-          }
-          float outAlpha = alpha * vOpacity * uOpacity;
-          if (outAlpha < 0.01) discard;
-          gl_FragColor = vec4(uColor, outAlpha);
-        }
-      `,
+      fragmentShader: SNOW_FRAGMENT_SHADER,
       transparent: true,
       depthWrite: false,
     });
