@@ -51,6 +51,14 @@ export function speedGaugePercent(speedKmh: number, maxKmh = HUD_MAX_SPEED_KMH):
   return Math.max(0, Math.min(100, (speed / max) * 100));
 }
 
+/** 高速状态阈值：填充达到 80% 时速度仪表切暖色警示渐变（参考竞速滑雪 HUD 高速提示）。 */
+export const SPEED_GAUGE_HOT_PERCENT = 80;
+
+/** 纯函数：速度仪表是否处于高速警示区（达到阈值百分比）。 */
+export function speedGaugeHot(speedKmh: number, maxKmh = HUD_MAX_SPEED_KMH): boolean {
+  return speedGaugePercent(speedKmh, maxKmh) >= SPEED_GAUGE_HOT_PERCENT;
+}
+
 /** 纯函数：赛道进度百分比（0–100，起点 0、终点 100，越界/非有限夹取）。 */
 export function courseProgressPercent(z: number): number {
   const span = FINISH_Z - START_Z;
@@ -115,6 +123,7 @@ export class Hud {
   private jumpVisible = false;
   private lastSpeedKmh = Number.NaN;
   private lastGaugePercent = Number.NaN;
+  private lastGaugeHot: boolean | null = null;
   private lastProgressPercent = Number.NaN;
   private lastProgressRounded = Number.NaN;
   private lastRampKey = "";
@@ -262,6 +271,11 @@ export class Hud {
     if (gaugePercent !== this.lastGaugePercent) {
       this.lastGaugePercent = gaugePercent;
       this.speedGaugeEl.style.width = `${gaugePercent.toFixed(1)}%`;
+    }
+    const gaugeHot = gaugePercent >= SPEED_GAUGE_HOT_PERCENT;
+    if (gaugeHot !== this.lastGaugeHot) {
+      this.lastGaugeHot = gaugeHot;
+      this.speedGaugeEl.classList.toggle("hot", gaugeHot);
     }
     const progressPercent = courseProgressPercent(state.z);
     if (progressPercent !== this.lastProgressPercent) {

@@ -174,10 +174,12 @@ import { generateWorld, mulberry32 } from "../src/world/mountain.ts";
 import { FINISH_Z, MAX_SPEED, START_Z } from "../src/config.ts";
 import {
   HUD_MAX_SPEED_KMH,
+  SPEED_GAUGE_HOT_PERCENT,
   courseProgressPercent,
   formatStartSummary,
   meterVisual,
   rampProgressTicks,
+  speedGaugeHot,
   speedGaugePercent,
 } from "../src/ui/hud.ts";
 import type { SaveData } from "../src/persistence.ts";
@@ -1968,6 +1970,16 @@ test("HUD 速度仪表与赛道进度：按限速/终点换算并夹取", () => 
   assert.equal(courseProgressPercent(FINISH_Z + 100), 100, "越过终点夹取到 100%");
   assert.equal(courseProgressPercent(START_Z - 50), 0, "起点前夹取到 0%");
   assert.equal(courseProgressPercent(Number.NaN), 0, "非有限 z 回退起点");
+  // 高速警示区：达到 80% 触发暖色渐变，阈值上下与非法输入安全。
+  assert.equal(SPEED_GAUGE_HOT_PERCENT, 80);
+  const hotThresholdKmh = HUD_MAX_SPEED_KMH * (SPEED_GAUGE_HOT_PERCENT / 100);
+  assert.equal(speedGaugeHot(hotThresholdKmh - 0.1), false);
+  assert.equal(speedGaugeHot(hotThresholdKmh), true);
+  assert.equal(speedGaugeHot(HUD_MAX_SPEED_KMH * 2), true);
+  assert.equal(speedGaugeHot(Number.NaN), false);
+  const hudSourceHot = readFileSync(new URL("../src/ui/hud.ts", import.meta.url), "utf8");
+  assert.ok(hudSourceHot.includes('classList.toggle("hot", gaugeHot)'), "高速区应切换速度仪表 hot 样式类");
+  assert.ok(readFileSync(new URL("../index.html", import.meta.url), "utf8").includes(".hud-speed-gauge > span.hot"));
   // 静态性能证据：仪表更新先比较数值缓存再调用 toFixed/写 style，避免每帧重复分配字符串与样式写入。
   const hudSource = readFileSync(new URL("../src/ui/hud.ts", import.meta.url), "utf8");
   assert.ok(hudSource.includes("lastGaugePercent"));
