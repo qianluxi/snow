@@ -4637,16 +4637,6 @@ export class Renderer {
     return mesh;
   }
 
-  private applyShadowFlags(object: THREE.Object3D): void {
-    if (!this.profile.shadows) return;
-    object.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        child.castShadow = true;
-        child.receiveShadow = false;
-      }
-    });
-  }
-
   private buildTerrain(): THREE.Mesh {
     const cols = Math.round((TERRAIN_MAX_X - TERRAIN_MIN_X) / TERRAIN_STEP) + 1;
     const rows = Math.round((TERRAIN_MAX_Z - TERRAIN_MIN_Z) / TERRAIN_STEP) + 1;
@@ -5266,9 +5256,6 @@ export class Renderer {
       side: THREE.DoubleSide,
     });
     this.terrainMaterials.push(snowMat);
-    const entryPoleGeo = new THREE.BoxGeometry(0.1, 2.2, 0.1);
-    const entryFlagGeo = new THREE.BoxGeometry(0.4, 0.28, 0.05);
-    const entryMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(STYLE.markerFlag), flatShading: true, roughness: 0.6 });
     for (const ramp of world.ramps) {
       const data = rampSurfaceData(
         { x: ramp.x, z: ramp.z },
@@ -5294,23 +5281,50 @@ export class Renderer {
       kicker.castShadow = this.profile.shadows;
       kicker.receiveShadow = this.profile.shadows;
       this.scene.add(kicker);
+    }
 
-      // 入口标记（保留）：跳台起点两侧的旗杆。
-      const group = new THREE.Group();
-      for (const side of [-1, 1]) {
-        const localX = side * (RAMP_WIDTH / 2 + 0.2);
-        const localZ = -RAMP_LENGTH / 2 - 0.1;
-        const baseY = heightAt(ramp.x + localX, ramp.z + localZ) - ramp.y;
-        const pole = new THREE.Mesh(entryPoleGeo, entryMat);
-        pole.position.set(localX, baseY + 1.1, localZ);
-        group.add(pole);
-        const flag = new THREE.Mesh(entryFlagGeo, entryMat);
-        flag.position.set(localX - side * 0.24, baseY + 2.05, localZ);
-        group.add(flag);
+    // 入口标记（保留）：所有跳台起点两侧旗杆/旗面共用两套 InstancedMesh（原每跳台 4 个独立 Mesh）。
+    const entryCount = world.ramps.length * 2;
+    if (entryCount > 0) {
+      const entryPoleGeo = new THREE.BoxGeometry(0.1, 2.2, 0.1);
+      const entryFlagGeo = new THREE.BoxGeometry(0.4, 0.28, 0.05);
+      const entryMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(STYLE.markerFlag),
+        flatShading: true,
+        roughness: 0.6,
+      });
+      const entryPoles = new THREE.InstancedMesh(entryPoleGeo, entryMat, entryCount);
+      entryPoles.name = "ramp-entry-poles";
+      const entryFlags = new THREE.InstancedMesh(entryFlagGeo, entryMat, entryCount);
+      entryFlags.name = "ramp-entry-flags";
+      const dummy = new THREE.Object3D();
+      let entryIndex = 0;
+      for (const ramp of world.ramps) {
+        for (const side of [-1, 1] as const) {
+          const localX = side * (RAMP_WIDTH / 2 + 0.2);
+          const localZ = -RAMP_LENGTH / 2 - 0.1;
+          const wx = ramp.x + localX;
+          const wz = ramp.z + localZ;
+          const ground = heightAt(wx, wz);
+          dummy.position.set(wx, ground + 1.1, wz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          entryPoles.setMatrixAt(entryIndex, dummy.matrix);
+          dummy.position.set(wx - side * 0.24, ground + 2.05, wz);
+          dummy.rotation.set(0, side * 0.35, 0);
+          dummy.updateMatrix();
+          entryFlags.setMatrixAt(entryIndex, dummy.matrix);
+          entryIndex += 1;
+        }
       }
-      group.position.set(ramp.x, ramp.y, ramp.z);
-      this.applyShadowFlags(group);
-      this.scene.add(group);
+      entryPoles.instanceMatrix.needsUpdate = true;
+      entryFlags.instanceMatrix.needsUpdate = true;
+      entryPoles.castShadow = this.profile.shadows;
+      entryFlags.castShadow = this.profile.shadows;
+      entryPoles.receiveShadow = this.profile.shadows;
+      entryFlags.receiveShadow = this.profile.shadows;
+      this.scene.add(entryPoles, entryFlags);
     }
 
     // 安全网：所有跳台共用两套 InstancedMesh（立柱/网面），避免每个立柱单独 draw call；贴地采样 heightAt。
