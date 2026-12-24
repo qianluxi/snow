@@ -534,7 +534,8 @@
 - **轮 2（静态一致性）**：发现新增压雪权重/相位、行道半径与树高/雪帽比例、小旗偏移/尺寸等魔法数字；全部提取为具名常量（`TERRAIN_CORDUROY_*`、`OUTDOOR_FOREST_*`、`FINISH_PENNANT_*` 等），未引入硬编码新色值，全部复用 `STYLE` 与天气 token，HUD 更新无每帧新对象（`433f92e`）。
 - **轮 3（回归审查）**：`git diff 5fff93a HEAD --stat` 仅含参考美术相关文件（7 个）；补共享松林锥体几何 dispose 去重断言，确认无物理/存档/输入规则改动；末轮零阻塞问题。
 
-- **轮 4（参考补充审查）**：重读参考分类发现“刻滑/逆光颗粒”与“黄昏雪山暖光”尚未落到雪粒/喷雪材质——`snowMaterial`/`sprayMaterial` 的 `uColor` 仍固定白色，黄昏时粒子与暖色天空脱节。新增 `snowParticleTint(snowTint, sunColor, cloudCover)`（雪白混当前雪面色，再按云量削弱太阳暖色），并在 `applyWeather` 中同步写入雪粒与喷雪 `uColor`；`applyWeather` 每帧只调用 `Color.set()`, 不新建对象/纹理；补黄昏偏暖、暴雪回灰白、非有限输入与天气接入断言（`1d30ce6`）。
+- **轮 4（参考补充审查）**：重读参考分类发现“刻滑/逆光颗粒”与“黄昏雪山暖光”尚未落到雪粒/喷雪材质——`snowMaterial`/`sprayMaterial` 的 `uColor` 仍固定白色，黄昏时粒子与暖色天空脱节。新增 `snowParticleTint(snowTint, sunColor, cloudCover)`（雪白混当前雪面色，再按云量削弱太阳暖色），并在 `applyWeather` 中同步写入雪粒与喷雪 `uColor`；`applyWeather` 每帧只调用 `Color.set()`，不新建对象/纹理；补黄昏偏暖、暴雪回灰白、非有限输入与天气接入断言（`1d30ce6`）。
+- **轮 5（场景设施参考对齐）**：参考“跳台与雪场设施（安全网）”在现有跳台入口旗杆之外仍缺周边安全网。新增 `rampSafetyNetLayout()`（覆盖跳台后半段与唇口外 3.4 m 落地缓冲、左右镜像、位于滑行面外侧 0.95 m），在 `addRamps` 用两套共享 `InstancedMesh`（立柱/网面）实例化，避免逐立柱 draw call；纯渲染、不参与碰撞，补布局范围/镜像/非法输入回落与实例化接入断言（`5a3101b`）。
 
 ### 11.4 验证命令（静态/命令行，无浏览器/GUI）
 
