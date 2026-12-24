@@ -289,16 +289,17 @@ export class Hud {
       this.progressLabelEl.textContent = `${progressRounded}%`;
     }
     // 跳台/旗门刻度只在赛道配置变化时重建：主循环传入同一 world.ramps 引用，
-    // 先按引用短路，避免每帧 map/join 生成临时数组与字符串。
-    if (info.ramps && info.ramps.length > 0 && info.ramps !== this.lastRampsRef) {
-      this.lastRampsRef = info.ramps;
-      const rampKey = info.ramps.map((ramp) => Math.round(ramp.z)).join(",");
+    // 先按引用短路，避免每帧 map/join 生成临时数组与字符串；ramps 变空时清除旧刻度。
+    const ramps = info.ramps ?? null;
+    if (ramps !== this.lastRampsRef) {
+      this.lastRampsRef = ramps;
+      const rampKey = ramps ? ramps.map((ramp) => Math.round(ramp.z)).join(",") : "";
       if (rampKey !== this.lastRampKey) {
         this.lastRampKey = rampKey;
         const track = this.progressEl.parentElement;
         if (track) {
           track.querySelectorAll(".hud-progress-tick").forEach((tick) => tick.remove());
-          for (const left of rampProgressTicks(info.ramps)) {
+          for (const left of rampProgressTicks(ramps)) {
             const tick = document.createElement("i");
             tick.className = "hud-progress-tick";
             tick.style.left = `${left.toFixed(1)}%`;
