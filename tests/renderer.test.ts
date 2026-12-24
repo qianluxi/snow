@@ -79,6 +79,7 @@ import {
   landingScaleForTimer,
   landingSprayCount,
   leanTarget,
+  lerpWeatherHex,
   outdoorEnvironmentTokens,
   outdoorForestSpecs,
   polePlantDue,
@@ -533,6 +534,18 @@ test("雪粒/喷雪受光色：随黄昏太阳色偏暖、云量增厚回落灰�
     snowParticleTint("#ffe0c7", "#ffb27a", 0),
     "非有限云量按 0 处理",
   );
+  // 天气过渡颜色插值：端点精确、t 夹取、线性空间插值与旧 Color.lerp 一致、非有限回落起点。
+  assert.equal(lerpWeatherHex("#35578c", "#f4c7a3", 0), "#35578c");
+  assert.equal(lerpWeatherHex("#35578c", "#f4c7a3", 1), "#f4c7a3");
+  assert.equal(lerpWeatherHex("#35578c", "#f4c7a3", Number.NaN), "#35578c");
+  assert.equal(lerpWeatherHex("#35578c", "#f4c7a3", -2), "#35578c");
+  assert.equal(lerpWeatherHex("#35578c", "#f4c7a3", 5), "#f4c7a3");
+  const expectedLinear = new THREE.Color("#35578c").lerp(new THREE.Color("#f4c7a3"), 0.5).getHexString();
+  assert.equal(lerpWeatherHex("#35578c", "#f4c7a3", 0.5), `#${expectedLinear}`, "颜色插值应与原 Color.lerp 结果一致");
+  const weatherSource = readFileSync(new URL("../src/view/renderer.ts", import.meta.url), "utf8");
+  const lerpBody = weatherSource.slice(weatherSource.indexOf("export function lerpWeather("), weatherSource.indexOf("export interface SnowRendererStats"));
+  assert.ok(lerpBody.includes("lerpWeatherHex(from.skyZenith"), "天气插值应复用 scratch Color");
+  assert.equal((lerpBody.match(/new THREE\.Color/g) ?? []).length, 0, "天气过渡不应逐帧新建 Color 对象");
 });
 
 test("雪粒/喷雪天气接入：渲染材质 uColor 在 applyWeather 中同步天气受光色", () => {

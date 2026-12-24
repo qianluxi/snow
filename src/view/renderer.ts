@@ -3294,21 +3294,36 @@ function cloneWeather(tokens: WeatherTokens): WeatherTokens {
   return { ...tokens };
 }
 
-function lerpWeather(from: WeatherTokens, to: WeatherTokens, t: number, out: WeatherTokens): void {
-  out.skyZenith = `#${new THREE.Color(from.skyZenith).lerp(new THREE.Color(to.skyZenith), t).getHexString()}`;
-  out.skyHorizon = `#${new THREE.Color(from.skyHorizon).lerp(new THREE.Color(to.skyHorizon), t).getHexString()}`;
-  out.skyNadir = `#${new THREE.Color(from.skyNadir).lerp(new THREE.Color(to.skyNadir), t).getHexString()}`;
-  out.hemiSky = `#${new THREE.Color(from.hemiSky).lerp(new THREE.Color(to.hemiSky), t).getHexString()}`;
-  out.hemiGround = `#${new THREE.Color(from.hemiGround).lerp(new THREE.Color(to.hemiGround), t).getHexString()}`;
-  out.sunColor = `#${new THREE.Color(from.sunColor).lerp(new THREE.Color(to.sunColor), t).getHexString()}`;
-  out.fillColor = `#${new THREE.Color(from.fillColor).lerp(new THREE.Color(to.fillColor), t).getHexString()}`;
-  out.fogColor = `#${new THREE.Color(from.fogColor).lerp(new THREE.Color(to.fogColor), t).getHexString()}`;
+const WEATHER_LERP_FROM = new THREE.Color();
+const WEATHER_LERP_TO = new THREE.Color();
+
+/**
+ * 纯函数式颜色插值（复用模块级 Color 临时对象，天气 1.5 s 过渡期间不逐帧分配 18 个 Color）。
+ * 与旧实现一致：在线性工作空间 lerp 后转回 sRGB 小写 hex；非有限 t 按 0 处理。
+ */
+export function lerpWeatherHex(fromHex: string, toHex: string, t: number): string {
+  const k = Number.isFinite(t) ? clamp(t, 0, 1) : 0;
+  WEATHER_LERP_FROM.set(fromHex);
+  WEATHER_LERP_TO.set(toHex);
+  WEATHER_LERP_FROM.lerp(WEATHER_LERP_TO, k);
+  return `#${WEATHER_LERP_FROM.getHexString()}`;
+}
+
+export function lerpWeather(from: WeatherTokens, to: WeatherTokens, t: number, out: WeatherTokens): void {
+  out.skyZenith = lerpWeatherHex(from.skyZenith, to.skyZenith, t);
+  out.skyHorizon = lerpWeatherHex(from.skyHorizon, to.skyHorizon, t);
+  out.skyNadir = lerpWeatherHex(from.skyNadir, to.skyNadir, t);
+  out.hemiSky = lerpWeatherHex(from.hemiSky, to.hemiSky, t);
+  out.hemiGround = lerpWeatherHex(from.hemiGround, to.hemiGround, t);
+  out.sunColor = lerpWeatherHex(from.sunColor, to.sunColor, t);
+  out.fillColor = lerpWeatherHex(from.fillColor, to.fillColor, t);
+  out.fogColor = lerpWeatherHex(from.fogColor, to.fogColor, t);
   out.hemiIntensity = lerp(from.hemiIntensity, to.hemiIntensity, t);
   out.sunIntensity = lerp(from.sunIntensity, to.sunIntensity, t);
   out.fillIntensity = lerp(from.fillIntensity, to.fillIntensity, t);
   out.fogNear = lerp(from.fogNear, to.fogNear, t);
   out.fogFar = lerp(from.fogFar, to.fogFar, t);
-  out.snowTint = `#${new THREE.Color(from.snowTint).lerp(new THREE.Color(to.snowTint), t).getHexString()}`;
+  out.snowTint = lerpWeatherHex(from.snowTint, to.snowTint, t);
   out.snowOpacity = lerp(from.snowOpacity, to.snowOpacity, t);
   out.snowSizeScale = lerp(from.snowSizeScale, to.snowSizeScale, t);
   out.snowDensity = lerp(from.snowDensity, to.snowDensity, t);
