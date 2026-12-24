@@ -115,6 +115,15 @@ export interface FinishGateSpec {
 /** 终点横幅棋盘格列/行数（参考旗门/终点设施：红白棋格比纯红横幅更有竞速识别度）。 */
 export const FINISH_BANNER_CHECKERS_X = 8;
 export const FINISH_BANNER_CHECKERS_Y = 2;
+/** 棋盘格 UV 上界（保证 u=1/v=1 落在最后一格，不越界）。 */
+const FINISH_BANNER_UV_MAX = 0.999999;
+/** 终点杆顶小旗尺寸与挂点（内侧偏移/下移量/偏转角），整体不超过立柱高度。 */
+const FINISH_PENNANT_WIDTH = 0.95;
+const FINISH_PENNANT_HEIGHT = 0.55;
+const FINISH_PENNANT_DEPTH = 0.06;
+const FINISH_PENNANT_INSET = 0.52;
+const FINISH_PENNANT_DROP = 0.45;
+const FINISH_PENNANT_YAW = 0.22;
 
 /**
  * 纯函数：终点横幅棋盘格（u/v ∈ [0,1]，返回 true 为主色格）。
@@ -128,8 +137,8 @@ export function finishBannerCheck(
 ): boolean {
   const c = Number.isFinite(cols) && cols >= 1 ? Math.floor(cols) : FINISH_BANNER_CHECKERS_X;
   const r = Number.isFinite(rows) && rows >= 1 ? Math.floor(rows) : FINISH_BANNER_CHECKERS_Y;
-  const cu = clamp(Number.isFinite(u) ? u : 0, 0, 0.999999);
-  const cv = clamp(Number.isFinite(v) ? v : 0, 0, 0.999999);
+  const cu = clamp(Number.isFinite(u) ? u : 0, 0, FINISH_BANNER_UV_MAX);
+  const cv = clamp(Number.isFinite(v) ? v : 0, 0, FINISH_BANNER_UV_MAX);
   const col = Math.min(c - 1, Math.floor(cu * c));
   const row = Math.min(r - 1, Math.floor(cv * r));
   return (col + row) % 2 === 0;
@@ -2762,6 +2771,15 @@ export const TERRAIN_CORDUROY_LANES = 2;
 export const TERRAIN_CORDUROY_RIB_FREQ = 80;
 /** 压雪行道/细棱高度幅度（m，远小于主沟槽 0.03，只增加法线层次）。 */
 export const TERRAIN_CORDUROY_RIB_AMPLITUDE = 0.011;
+/** 细棱/接缝在主沟槽内的混合权重（和为 1，保证幅度不放大）。 */
+export const TERRAIN_CORDUROY_RIB_WEIGHT = 0.62;
+export const TERRAIN_CORDUROY_SEAM_WEIGHT = 0.38;
+/** 细棱对粗糙度的反向调制系数（脊线略光滑，受光更亮）。 */
+export const TERRAIN_CORDUROY_ROUGHNESS_FACTOR = 0.6;
+const TERRAIN_CORDUROY_MAIN_FREQ = 40;
+const TERRAIN_CORDUROY_LANE_PHASE = 0.6;
+const TERRAIN_CORDUROY_RIB_PHASE = 0.9;
+const TERRAIN_CORDUROY_SEAM_PHASE = 0.25;
 
 /**
  * 纯函数：压雪机行道与次级细棱高度（参考压雪机梳齿纹理）。
@@ -2776,10 +2794,10 @@ export function terrainGroomerLaneHeight(x: number, y: number, size: number): nu
   const py = Number.isFinite(y) ? y : 0;
   const u = px / s;
   const v = py / s;
-  const laneRatio = 0.5 + 0.5 * Math.sin(v * Math.PI * 2 * TERRAIN_CORDUROY_LANES + 0.6);
-  const rib = Math.sin(u * Math.PI * 2 * TERRAIN_CORDUROY_RIB_FREQ + 0.9);
-  const seam = Math.sin(u * Math.PI * 2 * 40 + 0.25);
-  return TERRAIN_CORDUROY_RIB_AMPLITUDE * laneRatio * (0.62 * rib + 0.38 * seam);
+  const laneRatio = 0.5 + 0.5 * Math.sin(v * Math.PI * 2 * TERRAIN_CORDUROY_LANES + TERRAIN_CORDUROY_LANE_PHASE);
+  const rib = Math.sin(u * Math.PI * 2 * TERRAIN_CORDUROY_RIB_FREQ + TERRAIN_CORDUROY_RIB_PHASE);
+  const seam = Math.sin(u * Math.PI * 2 * TERRAIN_CORDUROY_MAIN_FREQ + TERRAIN_CORDUROY_SEAM_PHASE);
+  return TERRAIN_CORDUROY_RIB_AMPLITUDE * laneRatio * (TERRAIN_CORDUROY_RIB_WEIGHT * rib + TERRAIN_CORDUROY_SEAM_WEIGHT * seam);
 }
 
 /**
@@ -2877,7 +2895,9 @@ export function terrainRoughnessBytes(size: number, seed: number): Uint8Array {
       const cordLane = terrainGroomerLaneHeight(x, y, size);
       const windRidge = terrainSastrugiHeight(x, y, size);
       const micro = clamp(coarse[i] * 0.45 + medium[i] * 0.35 + fine[i] * 0.2, 0, 1);
-      const value = Math.round(clamp(0.78 + micro * 0.16 - corduroy - cordLane * 0.6 + windRidge, 0.78, 0.96) * 255);
+      const value = Math.round(
+        clamp(0.78 + micro * 0.16 - corduroy - cordLane * TERRAIN_CORDUROY_ROUGHNESS_FACTOR + windRidge, 0.78, 0.96) * 255,
+      );
       data[i * 4] = value;
       data[i * 4 + 1] = value;
       data[i * 4 + 2] = value;
@@ -3109,6 +3129,23 @@ export function outdoorEnvironmentTokens(tokens: WeatherTokens): OutdoorEnvToken
 
 /** 环境反射场景中的环绕松林数量（参考图：雪场四周林线 + 远山，让头盔/镜片反射出雪场层次）。 */
 export const OUTDOOR_FOREST_COUNT = 56;
+/** 环绕松林参数：半径环带、树高/冠幅范围与角度抖动（均为世界单位/弧度）。 */
+const OUTDOOR_FOREST_SEED = 0x5f0e57;
+const OUTDOOR_FOREST_RADIUS_MIN = 27;
+const OUTDOOR_FOREST_RADIUS_SPAN = 5.5;
+const OUTDOOR_FOREST_HEIGHT_MIN = 2.6;
+const OUTDOOR_FOREST_HEIGHT_SPAN = 2.5;
+const OUTDOOR_FOREST_WIDTH_MIN = 0.85;
+const OUTDOOR_FOREST_WIDTH_SPAN = 0.55;
+const OUTDOOR_FOREST_ANGLE_JITTER = 0.35;
+/** 环境太阳圆盘距离/尺寸（天空球半径 50 内）。 */
+const OUTDOOR_SUN_RADIUS = 42;
+const OUTDOOR_SUN_SCALE = 1.8;
+/** 树冠雪帽相对树高/冠幅的比例与顶部起始位置。 */
+const OUTDOOR_TREE_CAP_OFFSET_RATIO = 0.56;
+const OUTDOOR_TREE_CAP_WIDTH_RATIO = 0.54;
+const OUTDOOR_TREE_CAP_HEIGHT_RATIO = 0.42;
+const OUTDOOR_TREE_CAP_SNOW_MIX = 0.28;
 export interface OutdoorForestSpec {
   angle: number;
   radius: number;
@@ -3121,15 +3158,16 @@ export interface OutdoorForestSpec {
 /** 纯函数：环绕环境场景的松林轮廓（固定种子、均匀覆盖全方向、高低/宽窄/深浅有变化）。 */
 export function outdoorForestSpecs(count = OUTDOOR_FOREST_COUNT): OutdoorForestSpec[] {
   const total = Number.isFinite(count) && count >= 1 ? Math.floor(count) : OUTDOOR_FOREST_COUNT;
-  const rng = mulberry32(0x5f0e57);
+  const rng = mulberry32(OUTDOOR_FOREST_SEED);
   const specs: OutdoorForestSpec[] = [];
   for (let i = 0; i < total; i++) {
-    const angle = (i / total) * Math.PI * 2 + (rng() - 0.5) * (Math.PI * 2 / total) * 0.35;
+    const angle =
+      (i / total) * Math.PI * 2 + (rng() - 0.5) * (Math.PI * 2 / total) * OUTDOOR_FOREST_ANGLE_JITTER;
     specs.push({
       angle,
-      radius: 27 + rng() * 5.5,
-      height: 2.6 + rng() * 2.5,
-      width: 0.85 + rng() * 0.55,
+      radius: OUTDOOR_FOREST_RADIUS_MIN + rng() * OUTDOOR_FOREST_RADIUS_SPAN,
+      height: OUTDOOR_FOREST_HEIGHT_MIN + rng() * OUTDOOR_FOREST_HEIGHT_SPAN,
+      width: OUTDOOR_FOREST_WIDTH_MIN + rng() * OUTDOOR_FOREST_WIDTH_SPAN,
       tone: rng(),
       yaw: rng() * Math.PI * 2,
     });
@@ -3258,8 +3296,8 @@ export function buildOutdoorEnvironmentScene(tokens: WeatherTokens): THREE.Scene
   const sunMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(palette.sunColor), fog: false });
   const sun = new THREE.Mesh(sunGeo, sunMat);
   sun.name = "env-sun";
-  sun.position.copy(sunDir).multiplyScalar(42);
-  sun.scale.setScalar(1.8);
+  sun.position.copy(sunDir).multiplyScalar(OUTDOOR_SUN_RADIUS);
+  sun.scale.setScalar(OUTDOOR_SUN_SCALE);
   scene.add(sun);
 
   const groundGeo = buildOutdoorSnowfieldGeometry(tokens);
@@ -3318,11 +3356,15 @@ export function buildOutdoorEnvironmentScene(tokens: WeatherTokens): THREE.Scene
       .lerp(canopyLight, clamp(0.18 + spec.tone * 0.58, 0, 1))
       .lerp(snowTint, 0.1 + spec.tone * 0.12);
     canopyMesh.setColorAt(index, color);
-    dummy.position.set(x, 0.05 + spec.height * 0.56, z);
-    dummy.scale.set(spec.width * 0.54, spec.height * 0.42, spec.width * 0.54);
+    dummy.position.set(x, 0.05 + spec.height * OUTDOOR_TREE_CAP_OFFSET_RATIO, z);
+    dummy.scale.set(
+      spec.width * OUTDOOR_TREE_CAP_WIDTH_RATIO,
+      spec.height * OUTDOOR_TREE_CAP_HEIGHT_RATIO,
+      spec.width * OUTDOOR_TREE_CAP_WIDTH_RATIO,
+    );
     dummy.updateMatrix();
     capMesh.setMatrixAt(index, dummy.matrix);
-    color.copy(treeDust).lerp(snowTint, 0.28);
+    color.copy(treeDust).lerp(snowTint, OUTDOOR_TREE_CAP_SNOW_MIX);
     capMesh.setColorAt(index, color);
   });
   canopyMesh.instanceMatrix.needsUpdate = true;
@@ -4814,7 +4856,7 @@ export class Renderer {
       roughness: 0.6,
       flatShading: true,
     });
-    const pennantGeo = new THREE.BoxGeometry(0.95, 0.55, 0.06);
+    const pennantGeo = new THREE.BoxGeometry(FINISH_PENNANT_WIDTH, FINISH_PENNANT_HEIGHT, FINISH_PENNANT_DEPTH);
     for (const side of [-1, 1]) {
       const x = side * spec.halfSpan;
       const ground = heightAt(x, spec.z);
@@ -4824,8 +4866,8 @@ export class Renderer {
       group.add(pole);
       // 杆顶小旗（棋格与横幅同贴图）：挂在立柱顶段内侧，整体高度不超过立柱高度，避免抬高终点门遮挡上半画面。
       const pennant = new THREE.Mesh(pennantGeo, bannerMat);
-      pennant.position.set(x - side * 0.52, ground + spec.poleHeight - 0.45, spec.z);
-      pennant.rotation.y = side * 0.22;
+      pennant.position.set(x - side * FINISH_PENNANT_INSET, ground + spec.poleHeight - FINISH_PENNANT_DROP, spec.z);
+      pennant.rotation.y = side * FINISH_PENNANT_YAW;
       pennant.castShadow = this.profile.shadows;
       group.add(pennant);
     }
