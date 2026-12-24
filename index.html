@@ -87,6 +87,58 @@
         opacity: 0.8;
         margin-left: 4px;
       }
+      .hud-speed-gauge {
+        position: relative;
+        width: 132px;
+        height: 6px;
+        margin-top: 6px;
+        border-radius: 3px;
+        overflow: hidden;
+        background-color: rgba(255, 255, 255, 0.14);
+        background-image: repeating-linear-gradient(
+          90deg,
+          rgba(255, 255, 255, 0.34) 0 1px,
+          transparent 1px 12.5%
+        );
+      }
+      .hud-speed-gauge > span {
+        display: block;
+        width: 0;
+        height: 100%;
+        border-radius: 3px;
+        background: linear-gradient(90deg, #59c8ff 0%, #a7f0ff 72%, #ffd166 100%);
+        transition: width 0.12s linear;
+      }
+      .hud-progress-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        margin-top: 4px;
+        font-size: 11px;
+        opacity: 0.86;
+      }
+      .hud-progress-row b {
+        font-variant-numeric: tabular-nums;
+        font-weight: 700;
+      }
+      .hud-progress {
+        position: relative;
+        width: 100%;
+        min-width: 132px;
+        height: 5px;
+        margin-top: 2px;
+        border-radius: 3px;
+        overflow: hidden;
+        background-color: rgba(255, 255, 255, 0.14);
+      }
+      .hud-progress > span {
+        display: block;
+        width: 0;
+        height: 100%;
+        border-radius: 3px;
+        background: linear-gradient(90deg, #59c8ff, #a7f0ff);
+        transition: width 0.12s linear;
+      }
       .hud-label {
         font-size: 11px;
         text-transform: uppercase;
@@ -534,6 +586,12 @@
           font-size: 11px;
         }
         .hud-speed {
+          min-width: 100px;
+        }
+        .hud-speed-gauge {
+          width: 100px;
+        }
+        .hud-progress {
           min-width: 100px;
         }
         .hud-meter {

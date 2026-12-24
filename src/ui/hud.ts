@@ -1,4 +1,4 @@
-import { RULESET_VERSION, START_Z } from "../config.ts";
+import { FINISH_Z, MAX_SPEED, RULESET_VERSION, START_Z } from "../config.ts";
 import { horizontalSpeed, type SkiState } from "../sim/ski.ts";
 import type { LegacySaveV1, SaveData } from "../persistence.ts";
 
@@ -39,6 +39,24 @@ export function meterVisual(value: number): MeterVisual {
   };
 }
 
+/** 速度仪表满量程（km/h，由物理限速 MAX_SPEED 换算）。 */
+export const HUD_MAX_SPEED_KMH = MAX_SPEED * 3.6;
+
+/** 纯函数：速度仪表填充百分比（0–100，非有限/负值按 0，超量程夹取到 100）。 */
+export function speedGaugePercent(speedKmh: number, maxKmh = HUD_MAX_SPEED_KMH): number {
+  const max = Number.isFinite(maxKmh) && maxKmh > 0 ? maxKmh : HUD_MAX_SPEED_KMH;
+  const speed = Number.isFinite(speedKmh) ? speedKmh : 0;
+  return Math.max(0, Math.min(100, (speed / max) * 100));
+}
+
+/** 纯函数：赛道进度百分比（0–100，起点 0、终点 100，越界/非有限夹取）。 */
+export function courseProgressPercent(z: number): number {
+  const span = FINISH_Z - START_Z;
+  if (!(span > 0)) return 0;
+  const value = Number.isFinite(z) ? z : START_Z;
+  return Math.max(0, Math.min(100, ((value - START_Z) / span) * 100));
+}
+
 /** 纯函数：开局界面成绩摘要（专家意见 #7：开始界面展示最好成绩）。 */
 export function formatStartSummary(info: HudInfo): string {
   const time = info.save.bestTime;
@@ -55,6 +73,9 @@ function requireElement<T extends HTMLElement>(root: ParentNode, selector: strin
 
 export class Hud {
   private readonly speedEl: HTMLElement;
+  private readonly speedGaugeEl: HTMLElement;
+  private readonly progressEl: HTMLElement;
+  private readonly progressLabelEl: HTMLElement;
   private readonly distanceEl: HTMLElement;
   private readonly dropEl: HTMLElement;
   private readonly timeEl: HTMLElement;
@@ -79,6 +100,10 @@ export class Hud {
   private lastToast = "";
   private lastJumpText = "";
   private jumpVisible = false;
+  private lastSpeedText = "";
+  private lastGaugeWidth = "";
+  private lastProgressWidth = "";
+  private lastProgressLabel = "";
 
   constructor(root: HTMLElement) {
     root.innerHTML = `
@@ -86,11 +111,14 @@ export class Hud {
         <div class="hud-speed">
           <div class="hud-label">速度</div>
           <span class="value" data-hud="speed">0</span><span class="unit">KM/H</span>
+          <div class="hud-speed-gauge" role="meter" aria-label="速度仪表" aria-valuemin="0" aria-valuemax="${Math.round(HUD_MAX_SPEED_KMH)}" aria-valuenow="0"><span data-hud="speedGauge"></span></div>
         </div>
         <div class="hud-sub">
           <div>距离 <b data-hud="distance">0 m</b></div>
           <div>落差 <b data-hud="drop">0 m</b></div>
           <div>时间 <b data-hud="time">00:00.0</b></div>
+          <div class="hud-progress-row"><span>赛道进度</span><b data-hud="progressLabel">0%</b></div>
+          <div class="hud-progress" role="meter" aria-label="赛道进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span data-hud="progress"></span></div>
         </div>
       </div>
       <div class="hud-panel hud-top-right">
@@ -138,6 +166,9 @@ export class Hud {
     `;
 
     this.speedEl = requireElement(root, '[data-hud="speed"]');
+    this.speedGaugeEl = requireElement(root, '[data-hud="speedGauge"]');
+    this.progressEl = requireElement(root, '[data-hud="progress"]');
+    this.progressLabelEl = requireElement(root, '[data-hud="progressLabel"]');
     this.distanceEl = requireElement(root, '[data-hud="distance"]');
     this.dropEl = requireElement(root, '[data-hud="drop"]');
     this.timeEl = requireElement(root, '[data-hud="time"]');
@@ -196,7 +227,31 @@ export class Hud {
   }
 
   update(state: SkiState, info: HudInfo): void {
-    this.speedEl.textContent = String(Math.round(horizontalSpeed(state) * 3.6));
+    const speedKmh = Math.round(horizontalSpeed(state) * 3.6);
+    const speedText = String(speedKmh);
+    if (speedText !== this.lastSpeedText) {
+      this.speedEl.textContent = speedText;
+      this.lastSpeedText = speedText;
+    }
+    const gaugePercent = speedGaugePercent(speedKmh);
+    const gaugeWidth = `${gaugePercent.toFixed(1)}%`;
+    if (gaugeWidth !== this.lastGaugeWidth) {
+      this.speedGaugeEl.style.width = gaugeWidth;
+      this.lastGaugeWidth = gaugeWidth;
+      this.speedGaugeEl.parentElement?.setAttribute("aria-valuenow", String(speedKmh));
+    }
+    const progressPercent = courseProgressPercent(state.z);
+    const progressWidth = `${progressPercent.toFixed(1)}%`;
+    if (progressWidth !== this.lastProgressWidth) {
+      this.progressEl.style.width = progressWidth;
+      this.lastProgressWidth = progressWidth;
+      this.progressEl.parentElement?.setAttribute("aria-valuenow", String(Math.round(progressPercent)));
+    }
+    const progressLabel = `${Math.round(progressPercent)}%`;
+    if (progressLabel !== this.lastProgressLabel) {
+      this.progressLabelEl.textContent = progressLabel;
+      this.lastProgressLabel = progressLabel;
+    }
     this.distanceEl.textContent = `${Math.max(0, state.z - START_Z).toFixed(0)} m`;
     this.dropEl.textContent = `${Math.max(0, state.y < 0 ? -state.y : 0).toFixed(0)} m`;
     this.timeEl.textContent = formatTime(state.time);
