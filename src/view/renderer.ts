@@ -3050,6 +3050,36 @@ export function outdoorEnvironmentTokens(tokens: WeatherTokens): OutdoorEnvToken
   };
 }
 
+/** 环境反射场景中的环绕松林数量（参考图：雪场四周林线 + 远山，让头盔/镜片反射出雪场层次）。 */
+export const OUTDOOR_FOREST_COUNT = 56;
+export interface OutdoorForestSpec {
+  angle: number;
+  radius: number;
+  height: number;
+  width: number;
+  tone: number;
+  yaw: number;
+}
+
+/** 纯函数：环绕环境场景的松林轮廓（固定种子、均匀覆盖全方向、高低/宽窄/深浅有变化）。 */
+export function outdoorForestSpecs(count = OUTDOOR_FOREST_COUNT): OutdoorForestSpec[] {
+  const total = Number.isFinite(count) && count >= 1 ? Math.floor(count) : OUTDOOR_FOREST_COUNT;
+  const rng = mulberry32(0x5f0e57);
+  const specs: OutdoorForestSpec[] = [];
+  for (let i = 0; i < total; i++) {
+    const angle = (i / total) * Math.PI * 2 + (rng() - 0.5) * (Math.PI * 2 / total) * 0.35;
+    specs.push({
+      angle,
+      radius: 27 + rng() * 5.5,
+      height: 2.6 + rng() * 2.5,
+      width: 0.85 + rng() * 0.55,
+      tone: rng(),
+      yaw: rng() * Math.PI * 2,
+    });
+  }
+  return specs;
+}
+
 /** 纯函数：把实际游戏远景二维山体几何缩放到户外环境场景（专家意见4 五：复用真实远山轮廓）。 */
 export function buildOutdoorMountainGeometry(tokens: WeatherTokens, angle: number): THREE.BufferGeometry {
   const source = distantMountainGeometry();
@@ -3165,6 +3195,16 @@ export function buildOutdoorEnvironmentScene(tokens: WeatherTokens): THREE.Scene
   sky.name = "env-sky";
   scene.add(sky);
 
+  // 太阳圆盘：让黄昏/清晨环境反射出现暖色高光中心，并与天空 Shader 的太阳方向一致。
+  const sunDir = new THREE.Vector3(palette.sunDir.x, palette.sunDir.y, palette.sunDir.z).normalize();
+  const sunGeo = new THREE.SphereGeometry(1, 12, 8);
+  const sunMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(palette.sunColor), fog: false });
+  const sun = new THREE.Mesh(sunGeo, sunMat);
+  sun.name = "env-sun";
+  sun.position.copy(sunDir).multiplyScalar(42);
+  sun.scale.setScalar(1.8);
+  scene.add(sun);
+
   const groundGeo = buildOutdoorSnowfieldGeometry(tokens);
   const groundMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false });
   const ground = new THREE.Mesh(groundGeo, groundMat);
@@ -3188,6 +3228,52 @@ export function buildOutdoorEnvironmentScene(tokens: WeatherTokens): THREE.Scene
     mountainGroup.add(range);
   }
   scene.add(mountainGroup);
+
+  // 环绕松林与雪帽：共享同一锥体几何，InstancedMesh 分组实例化，PMREM 仅生成一次，
+  // 镜片/头盔可反射出近景林线与暖色天空的冷暖层次。
+  const forestGroup = new THREE.Group();
+  forestGroup.name = "env-forest";
+  const forestSpecs = outdoorForestSpecs();
+  const treeGeo = new THREE.ConeGeometry(1, 1, 6);
+  treeGeo.translate(0, 0.5, 0);
+  const canopyMat = new THREE.MeshBasicMaterial({ fog: false });
+  const capMat = new THREE.MeshBasicMaterial({ fog: false });
+  const canopyMesh = new THREE.InstancedMesh(treeGeo, canopyMat, forestSpecs.length);
+  canopyMesh.name = "env-forest-canopy";
+  const capMesh = new THREE.InstancedMesh(treeGeo, capMat, forestSpecs.length);
+  capMesh.name = "env-forest-snowcap";
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  const canopyDeep = new THREE.Color(STYLE.treeCanopyDeep);
+  const canopyLight = new THREE.Color(STYLE.treeCanopyLight);
+  const treeDust = new THREE.Color(STYLE.treeSnowDust);
+  const snowTint = new THREE.Color(tokens.snowTint);
+  forestSpecs.forEach((spec, index) => {
+    const x = Math.sin(spec.angle) * spec.radius;
+    const z = Math.cos(spec.angle) * spec.radius;
+    dummy.position.set(x, 0.05, z);
+    dummy.rotation.set(0, spec.yaw, 0);
+    dummy.scale.set(spec.width, spec.height, spec.width);
+    dummy.updateMatrix();
+    canopyMesh.setMatrixAt(index, dummy.matrix);
+    color
+      .copy(canopyDeep)
+      .lerp(canopyLight, clamp(0.18 + spec.tone * 0.58, 0, 1))
+      .lerp(snowTint, 0.1 + spec.tone * 0.12);
+    canopyMesh.setColorAt(index, color);
+    dummy.position.set(x, 0.05 + spec.height * 0.56, z);
+    dummy.scale.set(spec.width * 0.54, spec.height * 0.42, spec.width * 0.54);
+    dummy.updateMatrix();
+    capMesh.setMatrixAt(index, dummy.matrix);
+    color.copy(treeDust).lerp(snowTint, 0.28);
+    capMesh.setColorAt(index, color);
+  });
+  canopyMesh.instanceMatrix.needsUpdate = true;
+  capMesh.instanceMatrix.needsUpdate = true;
+  if (canopyMesh.instanceColor) canopyMesh.instanceColor.needsUpdate = true;
+  if (capMesh.instanceColor) capMesh.instanceColor.needsUpdate = true;
+  forestGroup.add(canopyMesh, capMesh);
+  scene.add(forestGroup);
   return scene;
 }
 
