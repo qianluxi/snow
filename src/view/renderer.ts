@@ -2699,6 +2699,32 @@ export function terrainGroomedHeight(x: number, y: number, size: number): number
   return 0.03 * Math.sin((x / size) * Math.PI * 2 * 40);
 }
 
+/** 压雪机行道数量（每个贴图周期 2 条行道，约 8 m 一道）。 */
+export const TERRAIN_CORDUROY_LANES = 2;
+/** 压雪细棱频率（沿 x 每贴图 80 条细棱，与 40 主沟槽同向、交替成双棱）。 */
+export const TERRAIN_CORDUROY_RIB_FREQ = 80;
+/** 压雪行道/细棱高度幅度（m，远小于主沟槽 0.03，只增加法线层次）。 */
+export const TERRAIN_CORDUROY_RIB_AMPLITUDE = 0.011;
+
+/**
+ * 纯函数：压雪机行道与次级细棱高度（参考压雪机梳齿纹理）。
+ * 与 terrainGroomedHeight 同为沿 x 的压雪方向，但叠加两个尺度：
+ * - 行道（每贴图 2 条，沿 y 变化）：道内沟槽较深、接缝处较浅，破坏压雪纹的完全均质；
+ * - 细棱（每贴图 80 条）：主沟槽之间再分双棱，近景法线贴图受光时形成细密明暗。
+ * 所有分量沿 x/y 均为整数周期，保证 RepeatWrapping 无缝；非有限输入安全回落。
+ */
+export function terrainGroomerLaneHeight(x: number, y: number, size: number): number {
+  const s = Number.isFinite(size) && size > 0 ? size : 1;
+  const px = Number.isFinite(x) ? x : 0;
+  const py = Number.isFinite(y) ? y : 0;
+  const u = px / s;
+  const v = py / s;
+  const laneRatio = 0.5 + 0.5 * Math.sin(v * Math.PI * 2 * TERRAIN_CORDUROY_LANES + 0.6);
+  const rib = Math.sin(u * Math.PI * 2 * TERRAIN_CORDUROY_RIB_FREQ + 0.9);
+  const seam = Math.sin(u * Math.PI * 2 * 40 + 0.25);
+  return TERRAIN_CORDUROY_RIB_AMPLITUDE * laneRatio * (0.62 * rib + 0.38 * seam);
+}
+
 /**
  * 纯函数：斜向风吹雪脊高度（相沿 2:-1 方向拉长，法线贴图产生不同方向高光）。
  * 相位沿 x、y 都取整数个周期（0.5×12=6、1×12=12），保证 RepeatWrapping 边界连续无接缝。
@@ -2750,6 +2776,7 @@ export function createTerrainHeightField(size: number, seed: number): Float32Arr
       field[i] =
         field[i] / total +
         terrainGroomedHeight(x, y, size) +
+        terrainGroomerLaneHeight(x, y, size) +
         terrainSastrugiHeight(x, y, size) +
         terrainGrainHeight(x, y, size, seed);
     }
@@ -2790,9 +2817,10 @@ export function terrainRoughnessBytes(size: number, seed: number): Uint8Array {
       // 压雪纹路处略降低粗糙度，让迎光面出现细密的雪脊高光；斜向风吹雪脊形成不同方向高光。
       // 两条纹路都取自周期函数，保证粗糙度贴图在 RepeatWrapping 边界连续。
       const corduroy = terrainGroomedHeight(x, y, size);
+      const cordLane = terrainGroomerLaneHeight(x, y, size);
       const windRidge = terrainSastrugiHeight(x, y, size);
       const micro = clamp(coarse[i] * 0.45 + medium[i] * 0.35 + fine[i] * 0.2, 0, 1);
-      const value = Math.round(clamp(0.78 + micro * 0.16 - corduroy + windRidge, 0.78, 0.96) * 255);
+      const value = Math.round(clamp(0.78 + micro * 0.16 - corduroy - cordLane * 0.6 + windRidge, 0.78, 0.96) * 255);
       data[i * 4] = value;
       data[i * 4 + 1] = value;
       data[i * 4 + 2] = value;
