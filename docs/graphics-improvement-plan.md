@@ -537,6 +537,9 @@
 - `24143a4` perf(art): instance course poles and flags into two draw calls (review round 11)
 - `c1ed219` perf(art): instance ramp entry poles and flags into two draw calls (review round 12)
 - `bc34787` art: share terrain macro snow shader on kicker ramps (review round 13)
+- `65fd7c9` feat(art): mark kicker/flag positions on HUD course progress (review round 14)
+- `3149c89` perf(art): cache HUD text, timer and meter updates by value (review round 15)
+- `46e604b` perf(art): reuse scratch colors in weather transition lerp (review round 16)
 
 ### 11.3 三轮审查记录
 
@@ -554,6 +557,9 @@
 - **轮 11（旗门绘制性能/结构复核）**：`addTrailMarkers` 原每根旗杆/旗面各建独立 Mesh（整条雪道 84 次 draw call），与参考竞速旗门每 40 m 一对的布局不符性能预算；抽出 `trailMarkerSpecs()`（42 个贴地左右对称标记、红蓝 80 m 分段交替），渲染改为旗杆/旗面两套 `InstancedMesh`（2 次 draw call），旗杆用 `instanceColor` 保留红蓝交替；补规格对称/贴地/交替与实例化断言（`24143a4`）。
 - **轮 12（跳台入口绘制性能）**：`addRamps` 入口旗杆/旗面原每跳台 4 个独立 Mesh（4 跳台共 16 次 draw call）且依赖已无其他调用者的 `applyShadowFlags`；改为全跳台共享 `ramp-entry-poles`/`ramp-entry-flags` 两套 `InstancedMesh`（2 次 draw call），旗面加 `side*0.35` 朝向与雪道旗门一致，移除未使用的 `applyShadowFlags`；补接入断言（`c1ed219`）。
 - **轮 13（跳台雪面材质一致性）**：跳台雪面材质仅挂地形法线/粗糙度贴图，未复用宏观雪包/两侧雪堆/压雪粗糙度注入，与周围雪地在近景明暗上脱节；`addRamps` 中对共享 `snowMat` 调用 `applyTerrainSnowShader(snowMat)`，与地形共享 `terrain-snow-macro-v1` 着色器缓存键，保持顶点色/物理碰撞不变，补缓存键与接入断言（`bc34787`）。
+- **轮 14（HUD 旗门/跳台提示参考对齐）**：参考 Ski Challenge HUD 的“赛道信息/旗门提示”，进度条只有百分比无法看出跳台位置；新增 `rampProgressTicks()` 纯函数并在 `Hud.update` 按 `world.ramps` 配置变化时重建 `.hud-progress-tick` 金色刻度（`main.ts` 传入 `ramps: world.ramps`），刻度重建带 `lastRampKey` 缓存避免每帧写 DOM；补纯函数过滤/范围/缓存断言（`65fd7c9`）。
+- **轮 15（HUD 其余字段静态性能）**：轮 6/14 只缓存速度/进度/刻度，距离/落差/时间/评分/滞空/种子/最佳成绩/换刃重心仪表仍每帧格式化并写 DOM；改为按数值缓存（`lastDistanceM`/`lastTimeTenths`/`lastEdgeMeter`/`Object.is(bestTime)` 等），未变化帧不写文本/样式，补静态断言（`3149c89`）。
+- **轮 16（天气过渡分配复核）**：`lerpWeather()` 在 1.5 s 过渡期间每帧为 9 个颜色字段新建 18 个 `THREE.Color`；抽出 `lerpWeatherHex()` 复用模块级 scratch Color，保持线性空间插值结果与旧 `Color.lerp` 逐值一致（端点/夹取/非有限回落断言），`lerpWeather` 内不再包含 `new THREE.Color`（`46e604b`）。
 
 ### 11.4 验证命令（静态/命令行，无浏览器/GUI）
 
