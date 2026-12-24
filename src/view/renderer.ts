@@ -1985,6 +1985,41 @@ export function createFinishBannerTexture(
   return tex;
 }
 
+/**
+ * 程序化安全网菱形网面贴图（参考雪公园安全网）：透明底 + 橙红细网线，
+ * 材质通过 alphaTest 透空菱形格，避免整块半透明色板。无 document 环境返回 null（回退纯色半透明网面）。
+ */
+export function createSafetyNetTexture(size = 64): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") return null;
+  const n = Number.isFinite(size) && size >= 8 ? Math.floor(size) : 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = n;
+  canvas.height = n;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const rgb = parseHexColor(STYLE.markerRed) ?? [255, 107, 74];
+  const image = ctx.createImageData(n, n);
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const thread = rampNetThreadAt((x + 0.5) / n, (y + 0.5) / n);
+      const idx = (y * n + x) * 4;
+      image.data[idx] = rgb[0];
+      image.data[idx + 1] = rgb[1];
+      image.data[idx + 2] = rgb[2];
+      image.data[idx + 3] = thread ? 255 : 0;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  return tex;
+}
+
 export interface PoseInput {
   edge: number;
   weight: number;
@@ -2395,6 +2430,32 @@ export const RAMP_NET_POST_SIZE = 0.09;
 export const RAMP_NET_PANEL_HEIGHT = 1.0;
 export const RAMP_NET_START_RATIO = 0.18;
 export const RAMP_NET_END_PADDING = 3.4;
+/** 安全网菱形网格：每张贴图单元数与线宽（占单元比例）。 */
+export const RAMP_NET_GRID_CELLS = 6;
+export const RAMP_NET_THREAD_WIDTH = 0.14;
+
+/**
+ * 纯函数：安全网菱形网线判断（u/v 平铺坐标，返回 true 表示网线，false 为透空）。
+ * 两组 ±45° 对角线按整数周期平铺，贴图边界连续；非法输入回落默认网线参数。
+ */
+export function rampNetThreadAt(
+  u: number,
+  v: number,
+  cells = RAMP_NET_GRID_CELLS,
+  width = RAMP_NET_THREAD_WIDTH,
+): boolean {
+  const c = Number.isFinite(cells) && cells >= 1 ? Math.floor(cells) : RAMP_NET_GRID_CELLS;
+  const w = Number.isFinite(width) ? clamp(width, 0.02, 0.45) : RAMP_NET_THREAD_WIDTH;
+  const pu = Number.isFinite(u) ? u : 0;
+  const pv = Number.isFinite(v) ? v : 0;
+  const wrap = (value: number): number => {
+    const frac = value % 1;
+    return frac < 0 ? frac + 1 : frac;
+  };
+  const a = wrap((pu + pv) * c);
+  const b = wrap((pu - pv) * c);
+  return a < w || a > 1 - w || b < w || b > 1 - w;
+}
 
 export interface RampNetMember {
   side: -1 | 1;
@@ -5109,12 +5170,15 @@ export class Renderer {
         flatShading: true,
       });
       const netGeo = new THREE.PlaneGeometry(1, 1);
+      const netTexture = createSafetyNetTexture();
       const netMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(STYLE.markerRed),
+        color: new THREE.Color(netTexture ? "#ffffff" : STYLE.markerRed),
+        map: netTexture ?? undefined,
         roughness: 0.86,
         flatShading: true,
         transparent: true,
-        opacity: 0.42,
+        opacity: netTexture ? 0.95 : 0.42,
+        alphaTest: netTexture ? 0.35 : 0,
         side: THREE.DoubleSide,
         depthWrite: false,
       });

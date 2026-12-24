@@ -9,11 +9,13 @@ import {
   RAMP_LENGTH,
   RAMP_LIP_SCALE,
   RAMP_NET_END_PADDING,
+  RAMP_NET_GRID_CELLS,
   RAMP_NET_PANEL_HEIGHT,
   RAMP_NET_POST_HEIGHT,
   RAMP_NET_SECTIONS,
   RAMP_NET_SIDE_OFFSET,
   RAMP_NET_START_RATIO,
+  RAMP_NET_THREAD_WIDTH,
   RAMP_RIM_HEIGHT,
   RAMP_RIM_WIDTH,
   RAMP_ROWS,
@@ -80,6 +82,7 @@ import {
   polePlantSide,
   poseTargets,
   rampProfileHeight,
+  rampNetThreadAt,
   rampSafetyNetLayout,
   rampSurfaceData,
   resolveWeatherTokens,
@@ -935,6 +938,33 @@ test("跳台安全网布局：覆盖唇口落地缓冲、左右对称、位于�
   assert.ok(source.includes('netMesh.name = "ramp-safety-nets"'));
   assert.ok(source.includes("new THREE.InstancedMesh(postGeo, postMat"));
   assert.ok(source.includes("new THREE.InstancedMesh(netGeo, netMat"));
+
+  // 菱形网面纹理：网线按 ±45° 周期分布、贴图边界连续、透空区域保留，避免整块半透明色板。
+  assert.ok(RAMP_NET_GRID_CELLS >= 2 && RAMP_NET_THREAD_WIDTH > 0 && RAMP_NET_THREAD_WIDTH < 0.45);
+  let threads = 0;
+  let total = 0;
+  for (let y = 0; y < 64; y++) {
+    for (let x = 0; x < 64; x++) {
+      total += 1;
+      if (rampNetThreadAt((x + 0.5) / 64, (y + 0.5) / 64)) threads += 1;
+    }
+  }
+  const coverage = threads / total;
+  assert.ok(coverage > 0.2 && coverage < 0.7, `网线覆盖率应适中（保留菱形透空）：${coverage}`);
+  assert.equal(
+    rampNetThreadAt(0, 0.37),
+    rampNetThreadAt(1, 0.37),
+    "网线贴图 x 边界应周期连续",
+  );
+  assert.equal(
+    rampNetThreadAt(0.37, 0),
+    rampNetThreadAt(0.37, 1),
+    "网线贴图 y 边界应周期连续",
+  );
+  assert.equal(rampNetThreadAt(Number.NaN, Number.NaN), rampNetThreadAt(0, 0), "非有限坐标安全回落");
+  assert.equal(rampNetThreadAt(0.5, 0.5, 0, -1), rampNetThreadAt(0.5, 0.5), "非法网格参数回退默认");
+  assert.ok(source.includes("createSafetyNetTexture()"));
+  assert.ok(source.includes("alphaTest: netTexture ? 0.35 : 0"));
 });
 
 test("山体着色参数：雪线、噪声裸岩、受光与分层对比度可测（专家意见2 三-1 第2轮）", () => {
