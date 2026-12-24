@@ -176,6 +176,7 @@ import {
   courseProgressPercent,
   formatStartSummary,
   meterVisual,
+  rampProgressTicks,
   speedGaugePercent,
 } from "../src/ui/hud.ts";
 import type { SaveData } from "../src/persistence.ts";
@@ -1961,6 +1962,17 @@ test("HUD 速度仪表与赛道进度：按限速/终点换算并夹取", () => 
   assert.ok(hudSource.includes("if (gaugePercent !== this.lastGaugePercent)"));
   assert.ok(hudSource.includes("if (progressPercent !== this.lastProgressPercent)"));
   assert.ok(hudSource.includes("if (progressRounded !== this.lastProgressRounded)"));
+  // 进度条跳台/旗门刻度：来自世界跳台位置，按赛道进度换算，非法项过滤。
+  const tickWorld = generateWorld(20261219);
+  const ticks = rampProgressTicks(tickWorld.ramps);
+  assert.equal(ticks.length, tickWorld.ramps.length, "每个跳台应有对应进度刻度");
+  for (const value of ticks) assert.ok(Number.isFinite(value) && value > 0 && value < 100, `跳台刻度应在起点与终点之间：${value}`);
+  assert.deepEqual(rampProgressTicks(tickWorld.ramps), ticks, "刻度计算应确定");
+  assert.deepEqual(rampProgressTicks([{ z: Number.NaN }, { z: FINISH_Z }]), [100], "非法 z 过滤且终点夹取到 100%");
+  assert.deepEqual(rampProgressTicks(null), []);
+  assert.deepEqual(rampProgressTicks([]), []);
+  assert.ok(hudSource.includes("rampKey !== this.lastRampKey"), "刻度应按赛道配置变化缓存重建，避免每帧写 DOM");
+  assert.ok(hudSource.includes('tick.className = "hud-progress-tick"'));
 });
 
 test("落地雪爆参数：随滞空与落地速度增强并向安全边界夹取", () => {

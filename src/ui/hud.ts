@@ -6,6 +6,8 @@ export interface HudInfo {
   seed: number;
   save: SaveData;
   legacy?: LegacySaveV1 | null;
+  /** 赛道跳台/旗门位置（可选）：用于在赛道进度条上标记跳台提示。 */
+  ramps?: readonly { z: number }[];
 }
 
 function formatTime(seconds: number): string {
@@ -57,6 +59,17 @@ export function courseProgressPercent(z: number): number {
   return Math.max(0, Math.min(100, ((value - START_Z) / span) * 100));
 }
 
+/** 纯函数：跳台/旗门在赛道进度条上的百分比刻度（非法/缺失输入过滤，保持输入顺序）。 */
+export function rampProgressTicks(ramps: readonly { z: number }[] | null | undefined): number[] {
+  if (!ramps || ramps.length === 0) return [];
+  const ticks: number[] = [];
+  for (const ramp of ramps) {
+    if (!Number.isFinite(ramp.z)) continue;
+    ticks.push(courseProgressPercent(ramp.z));
+  }
+  return ticks;
+}
+
 /** 纯函数：开局界面成绩摘要（专家意见 #7：开始界面展示最好成绩）。 */
 export function formatStartSummary(info: HudInfo): string {
   const time = info.save.bestTime;
@@ -104,6 +117,7 @@ export class Hud {
   private lastGaugePercent = Number.NaN;
   private lastProgressPercent = Number.NaN;
   private lastProgressRounded = Number.NaN;
+  private lastRampKey = "";
 
   constructor(root: HTMLElement) {
     root.innerHTML = `
@@ -248,6 +262,23 @@ export class Hud {
     if (progressRounded !== this.lastProgressRounded) {
       this.lastProgressRounded = progressRounded;
       this.progressLabelEl.textContent = `${progressRounded}%`;
+    }
+    // 跳台/旗门刻度只在赛道配置变化时重建，避免每帧创建 DOM。
+    if (info.ramps && info.ramps.length > 0) {
+      const rampKey = info.ramps.map((ramp) => Math.round(ramp.z)).join(",");
+      if (rampKey !== this.lastRampKey) {
+        this.lastRampKey = rampKey;
+        const track = this.progressEl.parentElement;
+        if (track) {
+          track.querySelectorAll(".hud-progress-tick").forEach((tick) => tick.remove());
+          for (const left of rampProgressTicks(info.ramps)) {
+            const tick = document.createElement("i");
+            tick.className = "hud-progress-tick";
+            tick.style.left = `${left.toFixed(1)}%`;
+            track.appendChild(tick);
+          }
+        }
+      }
     }
     this.distanceEl.textContent = `${Math.max(0, state.z - START_Z).toFixed(0)} m`;
     this.dropEl.textContent = `${Math.max(0, state.y < 0 ? -state.y : 0).toFixed(0)} m`;

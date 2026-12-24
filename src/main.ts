@@ -255,12 +255,12 @@ function frame(now: number): void {
   }
 
   input.endFrame();
-  hud.update(state, { seed, save, legacy });
+  hud.update(state, { seed, save, legacy, ramps: world.ramps });
   renderer.render(renderState, dt, now / 1000);
   requestAnimationFrame(frame);
 }
 
-hud.update(state, { seed, save, legacy });
+hud.update(state, { seed, save, legacy, ramps: world.ramps });
 hud.showStart({ seed, save, legacy });
 renderer.render(renderState, 0.016, 0);
 requestAnimationFrame(frame);
