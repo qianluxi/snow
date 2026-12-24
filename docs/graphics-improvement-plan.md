@@ -504,3 +504,41 @@
 - 区域验收补齐“变化像素比例”门槛：`evaluateImageComparison` 新增 `maxRegionChanged`（默认 0.35，对应 CLI `--max-region-changed`），失败区域判定同时检查 `meanAbsDiff`、`changedRatio`、`ssim`；测试新增“区域均值/SSIM 宽松但区域 changedRatio 超限仍拦截”的断言（仍在既有测试内，声明数保持 135）。
 - 逐条核对专家意见 4 全部条目在累计 diff 中均有对应源代码改动；遗留的 `docs/专家意见.md`、`docs/专家意见4.md`、`.workbuddy/`、`ref/` 保持未修改。
 - 最终复核命令：`npm run typecheck`、`npm test`、`npm run docs:check`、`npm run build`、`verifyBuildMeta()`、`npm run visual:diff -- --self-test`、`node scripts/visual-diff.mjs --quality=med --actual-dir=baselines/med --strict-build` 均 PASS。
+
+---
+
+## 11. 外部美术参考对齐与多轮审查记录（2026-12-24）
+
+> 参考来源：`ref/美术参考/外部美术参考图片合集.md`（低多边形雪场全景、积雪松林/林线、压雪机梳齿纹理、滑雪者模型与喷雪、跳台设施、黄昏雪山冷暖、雪山环境反射、竞速滑雪 HUD）。仅提取视觉参数与手法，不拷贝外部图片/模型。
+
+### 11.1 分类 → 代码落点
+
+| 参考分类 | 现有落点 | 本轮新增/强化 |
+|---|---|---|
+| 压雪机梳齿纹理（尺度/方向/受光） | `terrainGroomedHeight` 40 周期主沟槽 + 法线/粗糙度贴图 | `terrainGroomerLaneHeight`：2 条压雪机行道（沿 y 深浅变化）+ 80 周期细棱，写入高度场与粗糙度（`src/view/renderer.ts`） |
+| 雪山环境与反射（天空/远山/雪地） | `buildOutdoorEnvironmentScene` 复用天空 Shader、远山、雪面 | 增加 `env-sun` 太阳圆盘与 `env-forest` 环绕松林/雪帽（InstancedMesh 共享锥体几何），由 `outdoorForestSpecs` 固定种子生成 |
+| 旗门/终点与雪场设施 | 终点门低矮横幅 + 红白饰条 | 程序化红白棋盘格 `finishBannerCheck` / `createFinishBannerTexture` 应用到横幅与杆顶小旗，高度不超过立柱 |
+| 竞速滑雪 HUD（速度仪表/赛道信息） | 速度数值 + 换刃/重心仪表 | 速度填充仪表（按 `MAX_SPEED` 换算满量程）与赛道进度条（起点→`FINISH_Z`），`src/ui/hud.ts` + `index.html` CSS |
+
+### 11.2 修订提交（基线 `5fff93a`）
+
+- `b176cce` art: add HUD speed gauge and course progress meters
+- `18586cb` art: add groomer-lane corduroy detail to snow normal/roughness
+- `df844c5` art: add sun disc and pine forest ring to outdoor reflection scene
+- `d5d017d` art: add checkered finish banner and pole pennants
+- `5d96dcb` test: cover groomer corduroy, reflection forest, finish checker and HUD meters
+
+### 11.3 三轮审查记录
+
+- **轮 1（自审）**：发现终点杆顶小旗中心高于立柱 0.12 + 旗高一半，可能超出既有低矮终点门屏幕遮罩范围；修复为挂在立柱顶段内侧且下移，整体高度不超过 `poleHeight`，补无 DOM 环境棋盘格贴图回退断言（`37bff12`）。
+- **轮 2（静态一致性）**：发现新增压雪权重/相位、行道半径与树高/雪帽比例、小旗偏移/尺寸等魔法数字；全部提取为具名常量（`TERRAIN_CORDUROY_*`、`OUTDOOR_FOREST_*`、`FINISH_PENNANT_*` 等），未引入硬编码新色值，全部复用 `STYLE` 与天气 token，HUD 更新无每帧新对象（`433f92e`）。
+- **轮 3（回归审查）**：`git diff 5fff93a HEAD --stat` 仅含参考美术相关文件（7 个）；补共享松林锥体几何 dispose 去重断言，确认无物理/存档/输入规则改动；末轮零阻塞问题。
+
+### 11.4 验证命令（静态/命令行，无浏览器/GUI）
+
+- `npm run typecheck`：通过。
+- `npm test`：142/142 通过。
+- `npm run docs:check`：PASS（README 与本文档 142 项一致）。
+- `npm run build`：通过（tsc + vite build + build-meta）。
+- `node scripts/visual-diff.mjs --self-test`：PASS。
+- 未执行真机 GPU/浏览器截图重采：本轮未伪造新基线；旧基线需在有浏览器环境用 `capture`/`visual:diff --capture` 重出。

@@ -1989,10 +1989,18 @@ test("户外环境贴图：程序化天空/太阳/雪山/雪地场景替代 Room
     sharedDisposeCount += 1;
     sharedGeometryDispose();
   };
+  const sharedTreeGeometry = canopyMesh.geometry;
+  const sharedTreeDispose = sharedTreeGeometry.dispose.bind(sharedTreeGeometry);
+  let sharedTreeDisposeCount = 0;
+  sharedTreeGeometry.dispose = () => {
+    sharedTreeDisposeCount += 1;
+    sharedTreeDispose();
+  };
   const rockCount = scene.children.length;
   assert.ok(rockCount >= 3);
   disposeEnvironmentScene(scene);
   assert.equal(sharedDisposeCount, 1, "共享远山几何在 dispose 时应按引用去重只释放一次");
+  assert.equal(sharedTreeDisposeCount, 1, "共享松林锥体几何在 dispose 时应按引用去重只释放一次");
   assert.equal(scene.children.length, 0, "dispose 后场景应清空");
 });
 
