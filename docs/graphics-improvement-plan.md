@@ -530,6 +530,10 @@
 - `1d30ce6` art: tint snow and spray particles with weather backlight (round 4 review)
 - `5a3101b` art: add instanced ramp safety nets beside kickers (round 5 review)
 - `5749b43` perf(art): cache HUD gauge/progress values to avoid per-frame strings and style writes (round 6 review)
+- `d5c62a6` fix(art): color-manage snow and spray particle shaders (review round 7)
+- `00d7ee2` art: replace flat translucent ramp nets with procedural diamond mesh texture (review round 8)
+- `a1aebfd` art: add terrain-conforming checkered finish line and mipmapped banner texture (review round 9)
+- `75588fb` fix(art): tint unlit trail stamps with weather snow palette (review round 10)
 
 ### 11.3 三轮审查记录
 
@@ -540,6 +544,10 @@
 - **轮 4（参考补充审查）**：重读参考分类发现“刻滑/逆光颗粒”与“黄昏雪山暖光”尚未落到雪粒/喷雪材质——`snowMaterial`/`sprayMaterial` 的 `uColor` 仍固定白色，黄昏时粒子与暖色天空脱节。新增 `snowParticleTint(snowTint, sunColor, cloudCover)`（雪白混当前雪面色，再按云量削弱太阳暖色），并在 `applyWeather` 中同步写入雪粒与喷雪 `uColor`；`applyWeather` 每帧只调用 `Color.set()`，不新建对象/纹理；补黄昏偏暖、暴雪回灰白、非有限输入与天气接入断言（`1d30ce6`）。
 - **轮 5（场景设施参考对齐）**：参考“跳台与雪场设施（安全网）”在现有跳台入口旗杆之外仍缺周边安全网。新增 `rampSafetyNetLayout()`（覆盖跳台后半段与唇口外 3.4 m 落地缓冲、左右镜像、位于滑行面外侧 0.95 m），在 `addRamps` 用两套共享 `InstancedMesh`（立柱/网面）实例化，避免逐立柱 draw call；纯渲染、不参与碰撞，补布局范围/镜像/非法输入回落与实例化接入断言（`5a3101b`）。
 - **轮 6（静态性能回归）**：复核 HUD 更新路径发现上一轮虽缓存了宽度字符串，但每帧仍构造 `toFixed` 字符串与 `String(speedKmh)`，且在数值未变时比较字符串；改为数值缓存（`lastSpeedKmh`/`lastGaugePercent`/`lastProgressPercent`/`lastProgressRounded`），仅在数值变化时格式化/写样式/写 `aria-valuenow`，补静态断言；同时确认安全网网格仅两套实例化、未新增逐帧分配，渲染循环与物理/存档/输入规则无意外改动（`5749b43`）。
+- **轮 7（着色色彩管理复核）**：发现轮 4 的黄昏暖色粒子经 `THREE.Color` 线性化后，雪粒/喷影片元着色器未包含 tone mapping / colorspace 输出转换（原仅白色 #ffffff 时不明显），会导致暖色偏暗偏橙；抽出 `SNOW_FRAGMENT_SHADER` 并在雪粒/喷雪片元末尾按序加入 `tonemapping_fragment`、`colorspace_fragment`，补输出链顺序与接入断言（`d5c62a6`）。
+- **轮 8（安全网材质参考精修）**：轮 5 的安全网为整块半透明色板，与参考“安全网”网格质感不符；新增 `rampNetThreadAt()` 菱形网线纯函数与 `createSafetyNetTexture()`（64² 透明底橙红网线贴图，周期连续、覆盖率约 0.44），材质改为贴图 + `alphaTest 0.35` + 各向同性/三线性过滤，无 DOM 时回退半透明色板；补网线周期/覆盖率/接入断言（`00d7ee2`）。
+- **轮 9（终点设施参考补全）**：终点门只有立面横幅，低角度终点机位雪面缺少落地终点标记且横幅贴图未开 mipmap；新增 `finishLineStripData()` 按 `heightAt` 分列贴地并统一抬高 0.045 m 的 16×1 棋盘格终点线（仅渲染，不参与碰撞），横幅贴图改为三线性 mipmap + 4× 各向异性，补贴地/UV/索引/非法输入断言（`a1aebfd`）。
+- **轮 10（天气一致性回归）**：复核无光照材质发现滑痕实例 `MeshBasicMaterial` 使用固定 `snowTrack`/`terrainSnowLight`，不受雪面 `tokens.snowTint` 染色，黄昏/暴雪雪痕会与雪面脱节；新增 `trailWeatherPalette(snowTint)` 并在 `applyWeather` 同步 `trailTrackColor`/`trailSnowColor`，白天保持原色、黄昏暖化、非法 tint 回落白天色，补纯函数与天气接入断言（`75588fb`）。
 
 ### 11.4 验证命令（静态/命令行，无浏览器/GUI）
 
