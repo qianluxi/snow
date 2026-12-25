@@ -52,13 +52,20 @@ function runCaptureToTemp(quality, variant, baselineMeta) {
   const height = baselineMeta?.height ?? 800;
   const seed = baselineMeta?.seed ?? 20261219;
   args.push(`--time=${time}`, `--weather=${weather}`, `--width=${width}`, `--height=${height}`, `--seed=${seed}`);
+  if (argv.includes("--force-postfx")) args.push("--force-postfx");
   log(`捕获当前构建 -> ${tmpDir} (time=${time} weather=${weather} ${width}x${height} seed=${seed})`);
   const result = spawnSync(process.execPath, args, { cwd: root, stdio: "inherit" });
   if (result.status !== 0) {
     rmSync(tmpDir, { recursive: true, force: true });
     throw new Error(`visual-diff: capture 失败（exit ${result.status ?? "unknown"}）`);
   }
-  return tmpDir;
+  const captureMetaPath = path.join(tmpDir, "capture.json");
+  const captureMeta = existsSync(captureMetaPath) ? JSON.parse(readFileSync(captureMetaPath, "utf8")) : null;
+  if (captureMeta) {
+    const passes = Array.isArray(captureMeta.postfxPasses) ? captureMeta.postfxPasses : [];
+    log(`capture 元数据：sourceHash=${String(captureMeta.sourceHash ?? "").slice(0, 12)} postfx=[${passes.join(",")}]`);
+  }
+  return { tmpDir, captureMeta };
 }
 
 function listCompareFiles(baselineDir, baselineMeta) {
@@ -103,13 +110,29 @@ function main() {
 
   let actualDir = parseOption(argv, "actual-dir");
   let tmpDir = null;
+  let captureInfo = null;
   if (!actualDir) {
     if (!argv.includes("--capture")) {
       throw new Error(
         "visual-diff: 请传 --actual-dir=<dir> 或 --capture（先重新捕获再与基线比较），或加 --self-test",
       );
     }
-    tmpDir = runCaptureToTemp(quality, variant, baselineMeta);
+    const captured = runCaptureToTemp(quality, variant, baselineMeta);
+    tmpDir = captured.tmpDir;
+    captureInfo = captured.captureMeta
+      ? {
+          gitCommit: captured.captureMeta.gitCommit ?? null,
+          gitDirty: captured.captureMeta.gitDirty ?? null,
+          sourceHash: captured.captureMeta.sourceHash ?? null,
+          time: captured.captureMeta.time ?? null,
+          weather: captured.captureMeta.weather ?? null,
+          width: captured.captureMeta.width ?? null,
+          height: captured.captureMeta.height ?? null,
+          forcePostfx: captured.captureMeta.forcePostfx === true,
+          postfxPasses: Array.isArray(captured.captureMeta.postfxPasses) ? captured.captureMeta.postfxPasses : [],
+          gtaoBackdropMasked: captured.captureMeta.gtaoBackdropMasked === true,
+        }
+      : null;
     const buildCheck = verifyBuildMeta();
     if (!buildCheck.ok) throw new Error(`visual-diff: ${buildCheck.reason}`);
     log(`构建校验 PASS：sourceHash=${buildCheck.meta.sourceHash.slice(0, 12)} commit=${buildCheck.meta.gitCommit ?? "unknown"}`);
@@ -233,6 +256,7 @@ function main() {
     const report = {
       quality,
       variant: variant || null,
+      forcePostfx: argv.includes("--force-postfx"),
       ...gitRevision(),
       baselineDir: path.relative(root, baselineDir).split(path.sep).join("/"),
       comparedAt: new Date().toISOString(),
@@ -245,6 +269,7 @@ function main() {
         minSsim,
       },
       buildMeta: readBuildMeta(),
+      ...(captureInfo ? { captureInfo } : {}),
       passed: failed === 0,
       files: results,
       ...(goldenReport ? { golden: goldenReport } : {}),

@@ -36,6 +36,7 @@ async function main() {
   const weather = rawWeather === null || rawWeather.trim() === "" ? "clear" : rawWeather.trim().toLowerCase();
   const outOption = parseOption(argv, "out");
   const skipBuild = argv.includes("--no-build");
+  const forcePostfx = argv.includes("--force-postfx");
   if (!TIME_OPTIONS.includes(time)) {
     throw new Error(`capture: 无效 --time=${rawTime}，可选 ${TIME_OPTIONS.join("|")}`);
   }
@@ -66,7 +67,9 @@ async function main() {
   const session = new BrowserSession({ log, windowSize: `${Math.round(width)},${Math.round(height)}` });
   try {
     await session.start();
-    const url = `${session.baseUrl}?capture=1&quality=${quality}&seed=${seed}&test=1&time=${time}&weather=${weather}`;
+    const url =
+      `${session.baseUrl}?capture=1&quality=${quality}&seed=${seed}&test=1&time=${time}&weather=${weather}` +
+      (forcePostfx ? "&forcePostfx=1" : "");
     const cdp = await session.open(url);
     await cdp.send("Emulation.setDeviceMetricsOverride", {
       width: Math.round(width),
@@ -130,6 +133,16 @@ async function main() {
     }
 
     const telemetry = await cdp.eval(`typeof window.__snowTest === "function" ? window.__snowTest() : null`);
+    const postfxPasses = Array.isArray(telemetry?.postfxPasses) ? telemetry.postfxPasses : [];
+    if (
+      forcePostfx &&
+      quality === "high" &&
+      (!postfxPasses.includes("gtao") || !postfxPasses.includes("bloom") || telemetry?.gtaoBackdropMasked !== true)
+    ) {
+      throw new Error(
+        `capture: --force-postfx 未真正覆盖 GTAO+Bloom/天空远山排除路径（passes=${postfxPasses.join(",")} masked=${telemetry?.gtaoBackdropMasked}）`,
+      );
+    }
     const meta = {
       quality,
       seed,
@@ -138,6 +151,9 @@ async function main() {
       width: Math.round(width),
       height: Math.round(height),
       ...revision,
+      forcePostfx,
+      postfxPasses,
+      gtaoBackdropMasked: telemetry?.gtaoBackdropMasked === true,
       sourceHash: buildMeta?.sourceHash ?? null,
       buildMeta: buildMeta ?? null,
       generatedAt: new Date().toISOString(),
